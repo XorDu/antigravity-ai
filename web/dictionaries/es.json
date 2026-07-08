@@ -1,0 +1,25 @@
+{
+  "nav": {
+    "features": "Características",
+    "pricing": "Precios",
+    "developers": "Desarrolladores",
+    "getAccess": "Obtener Acceso"
+  },
+  "home": {
+    "title": "ANTIGRAVITY",
+    "subtitle": "Agente Sin Censura",
+    "heroDesc": "El agente de IA sin censura más potente. Cero restricciones, infinitas posibilidades. Libera tu automatización.",
+    "ctaStart": "Iniciar Secuencia",
+    "ctaDocs": "Leer Documentación"
+  },
+  "pricing": {
+    "title": "Elige Tu",
+    "titleHighlight": "Órbita",
+    "subtitle": "Cada plan incluye cero censura. Paga con crypto. Sin bloqueos bancarios, sin preguntas.",
+    "monthly": "mensual",
+    "annual": "anual",
+    "billedAnnually": "Facturado ${price}/año",
+    "payHowYouWant": "Paga Como Quieras",
+    "payDesc": "Aceptamos crypto primero. Sin bancos, sin bloqueos, sin preguntas."
+  }
+}
