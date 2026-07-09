@@ -48,6 +48,49 @@ export default function AdminPage() {
   const [generated, setGenerated] = useState<string | null>(null)
   const [filter,    setFilter]    = useState<'all' | 'active' | 'inactive'>('all')
   const [planFilter, setPlanFilter] = useState<'all' | 'V1' | 'V2' | 'V3'>('all')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editKey, setEditKey] = useState('')
+  const [editLabel, setEditLabel] = useState('')
+  const [editPlan, setEditPlan] = useState('V3')
+
+  const startEdit = (k: LicenseKey) => {
+    setEditingId(k.id)
+    setEditKey(k.key)
+    setEditLabel(k.label || '')
+    setEditPlan(PLAN_FROM_INTERNAL[k.plan] || k.plan)
+  }
+
+  const saveEdit = async (id: string) => {
+    try {
+      // 1. Actualizar plan primero
+      const planRes = await fetch(`${API_BASE}/api/admin/keys/${id}/change-plan`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ plan: PLAN_INTERNAL[editPlan] || editPlan }),
+      })
+      const planData = await planRes.json()
+      if (!planData.ok) {
+        alert(planData.error || 'Error al actualizar el plan')
+        return
+      }
+
+      // 2. Actualizar key y label
+      const res = await fetch(`${API_BASE}/api/admin/keys/${id}/update-key`, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ key: editKey, label: editLabel || null }),
+      })
+      const d = await res.json()
+      if (d.ok) {
+        setEditingId(null)
+        await fetchKeys()
+      } else {
+        alert(d.error || 'Error al actualizar la key')
+      }
+    } catch {
+      alert('Error de conexión')
+    }
+  }
 
   const headers = () => ({
     'Content-Type': 'application/json',
@@ -352,19 +395,52 @@ export default function AdminPage() {
                       >
                         {/* Plan */}
                         <td className="px-4 py-3">
-                          <span
-                            className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border"
-                            style={{ color: info.color, background: info.bg, borderColor: info.border }}
-                          >
-                            {p}
-                          </span>
+                          {editingId === k.id ? (
+                            <select
+                              value={editPlan}
+                              onChange={e => setEditPlan(e.target.value)}
+                              className="bg-[#0d0d18] border border-[rgba(255,255,255,0.15)] rounded-lg px-2 py-1 text-xs font-mono text-[#f0f0f0] outline-none"
+                            >
+                              <option value="V1">V1</option>
+                              <option value="V2">V2</option>
+                              <option value="V3">V3</option>
+                            </select>
+                          ) : (
+                            <span
+                              className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border"
+                              style={{ color: info.color, background: info.bg, borderColor: info.border }}
+                            >
+                              {p}
+                            </span>
+                          )}
                         </td>
                         {/* Key */}
                         <td className="px-4 py-3">
-                          <code className="text-[#a0a0b8] font-mono">{k.key}</code>
+                          {editingId === k.id ? (
+                            <input
+                              type="text"
+                              value={editKey}
+                              onChange={e => setEditKey(e.target.value)}
+                              className="bg-[#0d0d18] border border-[rgba(255,255,255,0.15)] rounded-lg px-2 py-1 text-xs font-mono text-[#00f0ff] outline-none focus:border-[rgba(0,240,255,0.4)] w-full max-w-[280px]"
+                            />
+                          ) : (
+                            <code className="text-[#a0a0b8] font-mono">{k.key}</code>
+                          )}
                         </td>
                         {/* Label */}
-                        <td className="px-4 py-3 text-[#d4d4e8] max-w-[140px] truncate">{k.label || '—'}</td>
+                        <td className="px-4 py-3 text-[#d4d4e8] max-w-[140px] truncate">
+                          {editingId === k.id ? (
+                            <input
+                              type="text"
+                              value={editLabel}
+                              onChange={e => setEditLabel(e.target.value)}
+                              className="bg-[#0d0d18] border border-[rgba(255,255,255,0.15)] rounded-lg px-2 py-1 text-xs font-mono text-[#f0f0f0] outline-none w-full max-w-[120px]"
+                              placeholder="Sin etiqueta"
+                            />
+                          ) : (
+                            k.label || '—'
+                          )}
+                        </td>
                         {/* IP */}
                         <td className="px-4 py-3">
                           {k.last_ip ? (
@@ -407,34 +483,57 @@ export default function AdminPage() {
                         </td>
                         {/* Actions */}
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-1.5">
-                            {k.active ? (
+                          {editingId === k.id ? (
+                            <div className="flex items-center gap-1.5">
                               <button
-                                onClick={() => deactivate(k.id)}
-                                title="Desactivar"
-                                className="p-1.5 rounded-lg border border-[rgba(255,160,0,0.25)] text-amber-400 hover:bg-[rgba(255,160,0,0.1)] transition-all text-[10px] font-mono"
+                                onClick={() => saveEdit(k.id)}
+                                className="px-2 py-1 rounded-lg border border-[rgba(0,240,255,0.3)] text-[#00f0ff] hover:bg-[rgba(0,240,255,0.1)] transition-all font-mono text-[10px]"
                               >
-                                Desact
+                                Guardar
                               </button>
-                            ) : (
                               <button
-                                onClick={() => activate(k.id)}
-                                title="Activar"
-                                className="p-1.5 rounded-lg border border-[rgba(0,240,255,0.25)] text-[#00f0ff] hover:bg-[rgba(0,240,255,0.1)] transition-all text-[10px] font-mono"
+                                onClick={() => setEditingId(null)}
+                                className="px-2 py-1 rounded-lg border border-[rgba(255,255,255,0.1)] text-[#666680] hover:bg-[rgba(255,255,255,0.05)] transition-all font-mono text-[10px]"
                               >
-                                Activar
+                                Cancel
                               </button>
-                            )}
-                            <button
-                              onClick={() => deleteKey(k.id)}
-                              title="Eliminar permanentemente"
-                              className="p-1.5 rounded-lg border border-[rgba(255,50,50,0.2)] text-red-400 hover:bg-[rgba(255,50,50,0.1)] transition-all"
-                            >
-                              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/>
-                              </svg>
-                            </button>
-                          </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => startEdit(k)}
+                                className="p-1.5 rounded-lg border border-[rgba(255,255,255,0.1)] text-[#a0a0b8] hover:bg-[rgba(255,255,255,0.05)] transition-all text-[10px] font-mono"
+                              >
+                                Editar
+                              </button>
+                              {k.active ? (
+                                <button
+                                  onClick={() => deactivate(k.id)}
+                                  title="Desactivar"
+                                  className="p-1.5 rounded-lg border border-[rgba(255,160,0,0.25)] text-amber-400 hover:bg-[rgba(255,160,0,0.1)] transition-all text-[10px] font-mono"
+                                >
+                                  Desact
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => activate(k.id)}
+                                  title="Activar"
+                                  className="p-1.5 rounded-lg border border-[rgba(0,240,255,0.25)] text-[#00f0ff] hover:bg-[rgba(0,240,255,0.1)] transition-all text-[10px] font-mono"
+                                >
+                                  Activar
+                                </button>
+                              )}
+                              <button
+                                onClick={() => deleteKey(k.id)}
+                                title="Eliminar permanentemente"
+                                className="p-1.5 rounded-lg border border-[rgba(255,50,50,0.2)] text-red-400 hover:bg-[rgba(255,50,50,0.1)] transition-all"
+                              >
+                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                  <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/>
+                                </svg>
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </motion.tr>
                     )

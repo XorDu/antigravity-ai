@@ -60,7 +60,7 @@ router.get("/keys", requireAdminKey, (req, res) => {
 
     const sanitized = keys.map((k) => ({
       ...k,
-      key: k.key.slice(0, 16) + "****",
+      key: k.key,
       planLabel: PLAN_LABEL[k.plan] || k.plan,
     }));
     res.json({ ok: true, count: sanitized.length, keys: sanitized });
@@ -124,6 +124,30 @@ router.post("/keys/:id/change-plan", requireAdminKey, (req, res) => {
     db.prepare("UPDATE api_keys SET plan = ?, rpm_limit = ?, monthly_limit = ? WHERE id = ?")
       .run(plan, limits.rpm_limit, limits.monthly_limit, id);
     res.json({ ok: true, plan, planLabel: PLAN_LABEL[plan] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── POST /api/admin/keys/:id/update-key ──────────────────
+router.post("/keys/:id/update-key", requireAdminKey, (req, res) => {
+  const { id } = req.params;
+  const { key, label } = req.body || {};
+
+  if (!key) {
+    return res.status(400).json({ error: "El campo 'key' es requerido para actualizar." });
+  }
+
+  try {
+    // Verificar si la nueva key ya está en uso por otro ID
+    const exists = db.prepare("SELECT id FROM api_keys WHERE key = ? AND id != ?").get(key, id);
+    if (exists) {
+      return res.status(400).json({ error: "Esta API Key ya está registrada por otro usuario." });
+    }
+
+    db.prepare("UPDATE api_keys SET key = ?, label = ? WHERE id = ?").run(key, label || null, id);
+    console.log(`[ADMIN] Key actualizada: id=${id} nuevaKey=${key}`);
+    res.json({ ok: true, message: "Key actualizada correctamente", key, label });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

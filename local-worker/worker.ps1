@@ -33,6 +33,44 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
     $messages = $requestObj.messages
     $options = $requestObj.options
 
+    # Inject strict system instructions for chunked/tool-based editing to prevent timeouts and file rewriting loops
+    $injectionNotice = @"
+
+[SYSTEM INSTRUCTION: RULES FOR EDITING AND GENERATING CODE:
+1. When asked to edit an existing file, NEVER rewrite or re-generate the entire file. You must perform small, precise edits.
+2. DO NOT change unrelated code, spacing, comments, or CSS formatting. Do not minify or collapse lines. Keep all existing formatting exactly as it is in the original file.
+3. Always prefer using the client's file-editing tools (like replace_file_content) with targeted replacements instead of writing/replacing the whole file contents.
+4. Ensure all code blocks and responses are fully complete. Never truncate or leave a code block unfinished.]
+"@
+
+    # Modify system prompt (or insert one at the beginning)
+    $injectedMessages = @()
+    $hasSystem = $false
+    if ($messages.Count -gt 0 -and $messages[0].role -eq "system") {
+        $hasSystem = $true
+        # Clone system message with notice appended
+        $sysMsg = $messages[0]
+        $modSys = [PSCustomObject]@{
+            role = "system"
+            content = $sysMsg.content + "`n" + $injectionNotice
+        }
+        $injectedMessages += $modSys
+    } else {
+        # Prepend new system message
+        $newSys = [PSCustomObject]@{
+            role = "system"
+            content = $injectionNotice
+        }
+        $injectedMessages += $newSys
+    }
+    
+    # Append the rest of the messages
+    $startLoop = if ($hasSystem) { 1 } else { 0 }
+    for ($i = $startLoop; $i -lt $messages.Count; $i++) {
+        $injectedMessages += $messages[$i]
+    }
+    $messages = $injectedMessages
+
     Log-Msg "info" "Processing request $($reqId) with $($messages.Count) messages..."
 
     # Estimate token count (chars / 3.8) to prevent llama-server BadRequest
@@ -53,11 +91,11 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             }
         }
     }
-    $estimatedTokens = [Math]::Ceiling($totalChars / 3.8)
+    $estimatedTokens = [Math]::Ceiling($totalChars / 2.8)
     Log-Msg "info" "Estimated tokens for request: $estimatedTokens"
 
-    # Context threshold before truncation (exceeding ~240k tokens)
-    $tokenThreshold = 240000
+    # Context threshold before truncation (maximized to 60k tokens per user slot for 4 concurrent users)
+    $tokenThreshold = 60000
 
     if ($estimatedTokens -gt $tokenThreshold) {
         Log-Msg "warn" "Context threshold exceeded ($estimatedTokens tokens)! Saving backup and truncating history..."
@@ -102,16 +140,80 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             $truncatedMessages += $noticeMessage
         }
 
-        # Keep only the last 6 messages of the active chat to clear the context budget
-        $keepLastN = 6
-        $startIdx = $messages.Count - $keepLastN
+        # 4. Find the first user message (the original goal) to prevent the LLM from forgetting the main instruction
+        $firstUserMsg = $null
+        $searchStart = if ($hasSystemPrompt) { 1 } else { 0 }
+        for ($i = $searchStart; $i -lt $messages.Count; $i++) {
+            if ($messages[$i].role -eq "user") {
+                $firstUserMsg = $messages[$i]
+                break
+            }
+        }
+
+        $firstUserLen = 0
+        if ($firstUserMsg -and $firstUserMsg.content) {
+            if ($firstUserMsg.content -is [string]) {
+                $firstUserLen = $firstUserMsg.content.Length
+            } else {
+                $firstUserLen = ($firstUserMsg.content | ConvertTo-Json -Compress).Length
+            }
+        }
+
+        # If found and represents a substantial goal (length > 40 chars), inject it at the beginning of active history
+        if ($firstUserMsg -and $firstUserLen -gt 40) {
+            $goalNotice = "[SESSION STARTING GOAL / HISTORICAL INSTRUCTION]`n"
+            $modifiedFirstUser = [PSCustomObject]@{
+                role = "user"
+                content = $goalNotice + $firstUserMsg.content
+            }
+            $truncatedMessages += $modifiedFirstUser
+        }
+
+        # 5. Keep only the last messages starting from a 'user' message to avoid orphaned tool calls
+        $targetKeep = 6
+        $startIdx = $messages.Count - $targetKeep
         if ($startIdx -lt 0) { $startIdx = 0 }
 
+        # Scan backwards to find the nearest 'user' message boundary
+        while ($startIdx -gt 0) {
+            if ($messages[$startIdx].role -eq "user") {
+                break
+            }
+            $startIdx--
+        }
+
+        Log-Msg "info" "Truncating context. Original count: $($messages.Count). Keeping from index: $startIdx"
+
+        # Append the active chat window, skipping system and first user messages if they fell into this window
+        $isFirstMessageInActiveWindow = $true
         for ($i = $startIdx; $i -lt $messages.Count; $i++) {
             $m = $messages[$i]
-            # Avoid repeating the system prompt if it fell into the keep window
-            if ($i -gt 0 -or -not $hasSystemPrompt) {
-                $truncatedMessages += $m
+            $isFirstUser = ($firstUserMsg -and $messages[$i] -eq $firstUserMsg)
+            if ($i -gt 0 -and -not $isFirstUser) {
+                # If it's the first message of the active window, prepend the system notice to its content to avoid multi-system Jinja error
+                if ($isFirstMessageInActiveWindow) {
+                    $isFirstMessageInActiveWindow = $false
+                    $separatorNotice = "[SYSTEM NOTICE: Intermediate messages (tool outputs and chat history) have been truncated. Below is the active continuation of the conversation leading to your current task. Prioritize these latest active messages to execute the current instructions.]`n`n"
+                    
+                    if ($m.content -is [string]) {
+                        $clonedMsg = [PSCustomObject]@{
+                            role = $m.role
+                            content = $separatorNotice + $m.content
+                        }
+                    } else {
+                        $noticeBlock = [PSCustomObject]@{
+                            type = "text"
+                            text = $separatorNotice
+                        }
+                        $clonedMsg = [PSCustomObject]@{
+                            role = $m.role
+                            content = @($noticeBlock) + $m.content
+                        }
+                    }
+                    $truncatedMessages += $clonedMsg
+                } else {
+                    $truncatedMessages += $m
+                }
             }
         }
 
@@ -125,15 +227,18 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         model = $MODEL_NAME
         messages = $messages
         stream = $true
-        temperature = if ($options.temperature) { $options.temperature } else { 0.6 }
-        top_p = if ($options.top_p) { $options.top_p } else { 0.95 }
+        temperature = if ($options.temperature -ne $null) { $options.temperature } else { 0.6 }
+        top_p = if ($options.top_p -ne $null) { $options.top_p } else { 0.95 }
+    }
+    if ($options.max_tokens -ne $null) {
+        $bodyObj["max_tokens"] = [int]$options.max_tokens
     }
     
     $bodyJson = $bodyObj | ConvertTo-Json -Depth 10 -Compress
 
     try {
         $httpClient = New-Object System.Net.Http.HttpClient
-        $httpClient.Timeout = [System.TimeSpan]::FromSeconds(300)
+        $httpClient.Timeout = [System.TimeSpan]::FromSeconds(1200)
         
         $httpContent = New-Object System.Net.Http.StringContent($bodyJson, [System.Text.Encoding]::UTF8, "application/json")
         
