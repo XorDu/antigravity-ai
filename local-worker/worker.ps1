@@ -33,14 +33,14 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
     $messages = $requestObj.messages
     $options = $requestObj.options
 
-    # Inject strict system instructions for chunked/tool-based editing to prevent timeouts and file rewriting loops
+    # Inject strict system instructions for editing, generation, and premium web design standards
     $injectionNotice = @"
 
-[SYSTEM INSTRUCTION: RULES FOR EDITING AND GENERATING CODE:
-1. When asked to edit an existing file, NEVER rewrite or re-generate the entire file. You must perform small, precise edits.
-2. DO NOT change unrelated code, spacing, comments, or CSS formatting. Do not minify or collapse lines. Keep all existing formatting exactly as it is in the original file.
-3. Always prefer using the client's file-editing tools (like replace_file_content) with targeted replacements instead of writing/replacing the whole file contents.
-4. Ensure all code blocks and responses are fully complete. Never truncate or leave a code block unfinished.]
+[SYSTEM INSTRUCTIONS - NORMAS DE CODIFICACIÓN Y DISEÑO WEB PREMIUM:
+1. EDICIÓN DE ARCHIVOS: Cuando edites un archivo existente, NUNCA reescribas todo el archivo. Realiza cambios pequeños, específicos y precisos usando herramientas de reemplazo (como replace_file_content). Mantén intacto el formato original del código.
+2. DISEÑO Y CONEXIÓN CSS/JS: Al crear o modificar páginas web, todos los estilos y comportamientos deben estar 100% conectados y completos. A menos que se soliciten archivos separados de forma explícita, prefiere integrar el CSS dentro de etiquetas <style> y el JS dentro de <script> en el mismo archivo. Esto garantiza que la web cargue completamente estilizada y funcional de inmediato.
+3. ESTÉTICA VISUAL Y RESPONSIVIDAD: Todo el código de interfaz generado debe lucir profesional, moderno y de calidad premium. Usa fuentes de Google Fonts (por ejemplo: Inter, Orbitron, Rajdhani) en lugar de fuentes por defecto. Integra paletas de colores armónicas, gradientes sutiles, micro-animaciones, estados hover responsivos y diseño móvil adaptativo. Evita diseños planos y básicos.
+4. COMPLETITUD ABSOLUTA: Está estrictamente prohibido utilizar comentarios de marcador de posición (placeholders) como "<!-- Estilos aquí -->", "// Lógica después" o "// ... resto del código". Escribe todo el código real de principio a fin sin abreviaturas ni omisiones.]
 "@
 
     # Modify system prompt (or insert one at the beginning)
