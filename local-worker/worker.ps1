@@ -1,9 +1,9 @@
-# worker.ps1 — Antigravity AI PowerShell WebSocket Worker
-# Connects to the VPS and tunnels LLM requests to the local llama-server running on port 8100.
+# worker.ps1 — WebSocket Worker en PowerShell de Antigravity AI
+# Se conecta al VPS y tuneliza las peticiones de LLM al llama-server local en el puerto 8100.
 
 $VPS_WS_URL    = "ws://192.255.201.7:3001/worker"
 $WS_AUTH_TOKEN = "04f0f4aef4a5b7c9f671f7894be38d51d072a5b9dae5c988d7987de5c3747a73"
-$OLLAMA_URL    = "http://127.0.0.1:8100" # Pointing directly to llama-server port 8100
+$OLLAMA_URL    = "http://127.0.0.1:8100" # Apunta directamente al puerto 8100 de llama-server
 $MODEL_NAME    = "Qwen3.6-35B-A3B-Q4_K_M"
 $WORKER_ID     = "local-gpu-worker-ps01"
 
@@ -33,7 +33,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
     $messages = $requestObj.messages
     $options = $requestObj.options
 
-    # Inject strict system instructions for editing, generation, and premium web design standards
+    # Inyecta instrucciones de sistema estrictas para edición, generación, modularidad y estándares de idioma
     $injectionNotice = @"
 
 [SYSTEM INSTRUCTIONS - NORMAS DE DESARROLLO Y ARQUITECTURA PROFESIONAL:
@@ -45,15 +45,16 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
 2. COMPLETITUD DEL ECOSISTEMA: Cuando crees o modifiques un proyecto, debes CREAR Y ESCRIBIR ABSOLUTAMENTE TODOS los archivos vinculados (HTML, CSS, JS, rutas, middlewares). NUNCA dejes archivos de estilos o lógica vacíos, creados a medias o con comentarios indicando al usuario que los escriba.
 3. ESTILOS Y FRAMEWORKS: Si no se especifica un framework de diseño, utiliza BOOTSTRAP (vía enlaces CDN oficiales en el HTML) como base para estilizar la aplicación, complementándolo con un archivo CSS personalizado para detalles específicos. Esto asegura interfaces modernas, responsivas y limpias de forma estándar.
 4. EDICIÓN ESPECÍFICA (REEMPLAZO): Al editar archivos existentes, no reescribas el archivo entero. Usa herramientas de reemplazo específicas (como replace_file_content) para modificar únicamente las líneas necesarias, conservando la indentación y formato original.
-5. CERO PLACEHOLDERS: Está estrictamente prohibido usar comentarios comodín como "<!-- Estilos aquí -->", "// Lógica después" o "// ... resto del código". Genera código 100% funcional y completo.]
+5. CERO PLACEHOLDERS: Está estrictamente prohibido usar comentarios comodín como "<!-- Estilos aquí -->", "// Lógica después" o "// ... resto del código". Genera código 100% funcional y completo.
+6. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español. NUNCA respondas en inglés, portugués, chino ni ningún otro idioma a menos que el usuario lo solicite de forma explícita.]
 "@
 
-    # Modify system prompt (or insert one at the beginning)
+    # Modifica el prompt del sistema (o inserta uno al principio)
     $injectedMessages = @()
     $hasSystem = $false
     if ($messages.Count -gt 0 -and $messages[0].role -eq "system") {
         $hasSystem = $true
-        # Clone system message with notice appended
+        # Clona el mensaje de sistema original agregándole la instrucción inyectada
         $sysMsg = $messages[0]
         $modSys = [PSCustomObject]@{
             role = "system"
@@ -61,7 +62,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         }
         $injectedMessages += $modSys
     } else {
-        # Prepend new system message
+        # Prepara una instrucción de sistema inicial
         $newSys = [PSCustomObject]@{
             role = "system"
             content = $injectionNotice
@@ -69,24 +70,24 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         $injectedMessages += $newSys
     }
     
-    # Append the rest of the messages
+    # Añade el resto de los mensajes del chat
     $startLoop = if ($hasSystem) { 1 } else { 0 }
     for ($i = $startLoop; $i -lt $messages.Count; $i++) {
         $injectedMessages += $messages[$i]
     }
     $messages = $injectedMessages
 
-    Log-Msg "info" "Processing request $($reqId) with $($messages.Count) messages..."
+    Log-Msg "info" "Procesando peticion $($reqId) con $($messages.Count) mensajes..."
 
-    # Estimate token count (chars / 3.8) to prevent llama-server BadRequest
+    # Estima el conteo de tokens (caracteres / 2.8) para prevenir errores de llama-server
     $totalChars = 0
     foreach ($m in $messages) {
         if ($m.content) {
             if ($m.content -is [string]) {
                 $totalChars += $m.content.Length
             } else {
-                # content is an array of blocks (Cline multimodal/multiblock format)
-                # Serialize to get accurate text size
+                # Si el contenido es un arreglo de bloques (formato multiblock/multimodal de Cline)
+                # Lo serializa a JSON para obtener el tamaño de texto real
                 try {
                     $serialized = $m.content | ConvertTo-Json -Depth 10 -Compress
                     $totalChars += $serialized.Length
@@ -97,39 +98,36 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         }
     }
     $estimatedTokens = [Math]::Ceiling($totalChars / 2.8)
-    Log-Msg "info" "Estimated tokens for request: $estimatedTokens"
+    Log-Msg "info" "Tokens estimados para la peticion: $estimatedTokens"
 
-    # Context threshold before truncation (maximized to 60k tokens per user slot for 4 concurrent users)
+    # Umbral de contexto antes de truncar (establecido en 60k tokens por usuario para 4 usuarios concurrentes)
     $tokenThreshold = 60000
 
     if ($estimatedTokens -gt $tokenThreshold) {
-        Log-Msg "warn" "Context threshold exceeded ($estimatedTokens tokens)! Saving backup and truncating history..."
+        Log-Msg "warn" "¡Umbral de contexto excedido ($estimatedTokens tokens)! Guardando respaldo y truncando..."
         
-        # 1. Ensure backup directory exists
+        # 1. Se asegura de que exista el directorio de respaldos
         $backupDir = "C:\Users\Splinter\.gemini\antigravity\scratch\ws-worker\backups"
         if (-not (Test-Path $backupDir)) {
             New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
         }
 
-        # 2. Save full conversation history to backup file
+        # 2. Guarda el historial completo de la conversación en un archivo de respaldo
         $timestamp = (Get-Date).ToString("yyyy-MM-dd_HH-mm-ss")
         $backupFile = Join-Path $backupDir "backup_$($timestamp)_$($reqId).json"
         $requestObj | ConvertTo-Json -Depth 15 | Out-File $backupFile -Encoding utf8
-        Log-Msg "info" "Full conversation history backed up to: $backupFile"
+        Log-Msg "info" "Historial de conversación respaldado en: $backupFile"
 
-        # 3. Truncate conversation history
+        # 3. Trunca el historial de conversación para liberar espacio en el contexto
         $truncatedMessages = @()
 
-        # 3. Truncate conversation history
-        $truncatedMessages = @()
+        $noticeContent = "[SYSTEM NOTICE: El contexto de la conversacion ha sido truncado para evitar desbordar el limite del servidor. Un respaldo completo se guardo localmente en: $backupFile]`n`n"
 
-        $noticeContent = "[SYSTEM NOTICE: Context window filled. The oldest messages in this conversation have been truncated to prevent llama-server context limit crash. A complete backup of the history has been saved locally at: $backupFile]`n`n"
-
-        # Check if the first message is system
+        # Verifica si el primer mensaje es del sistema
         $hasSystemPrompt = $false
         if ($messages.Count -gt 0 -and $messages[0].role -eq "system") {
             $hasSystemPrompt = $true
-            # Create a clone of the system prompt with the notice prepended
+            # Crea un clon de la instrucción de sistema con la advertencia de truncamiento al inicio
             $originalPrompt = $messages[0]
             $modifiedSystemPrompt = [PSCustomObject]@{
                 role = "system"
@@ -137,7 +135,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             }
             $truncatedMessages += $modifiedSystemPrompt
         } else {
-            # No system prompt, so insert the notice as the first system message
+            # Si no hay instrucción de sistema previa, inserta la advertencia como primer mensaje de sistema
             $noticeMessage = [PSCustomObject]@{
                 role = "system"
                 content = $noticeContent
@@ -145,7 +143,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             $truncatedMessages += $noticeMessage
         }
 
-        # 4. Find the first user message (the original goal) to prevent the LLM from forgetting the main instruction
+        # 4. Busca el primer mensaje del usuario (el objetivo original) para evitar que la IA lo olvide
         $firstUserMsg = $null
         $searchStart = if ($hasSystemPrompt) { 1 } else { 0 }
         for ($i = $searchStart; $i -lt $messages.Count; $i++) {
@@ -164,7 +162,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             }
         }
 
-        # If found and represents a substantial goal (length > 40 chars), inject it at the beginning of active history
+        # Si se encuentra y es sustancial (más de 40 caracteres), lo inyecta al inicio de la historia activa
         if ($firstUserMsg -and $firstUserLen -gt 40) {
             $goalNotice = "[SESSION STARTING GOAL / HISTORICAL INSTRUCTION]`n"
             $modifiedFirstUser = [PSCustomObject]@{
@@ -174,12 +172,12 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             $truncatedMessages += $modifiedFirstUser
         }
 
-        # 5. Keep only the last messages starting from a 'user' message to avoid orphaned tool calls
+        # 5. Mantiene solo los últimos mensajes comenzando desde un mensaje del usuario para evitar llamadas huérfanas
         $targetKeep = 6
         $startIdx = $messages.Count - $targetKeep
         if ($startIdx -lt 0) { $startIdx = 0 }
 
-        # Scan backwards to find the nearest 'user' message boundary
+        # Escanea hacia atrás para encontrar el límite del mensaje de usuario más cercano
         while ($startIdx -gt 0) {
             if ($messages[$startIdx].role -eq "user") {
                 break
@@ -187,18 +185,18 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             $startIdx--
         }
 
-        Log-Msg "info" "Truncating context. Original count: $($messages.Count). Keeping from index: $startIdx"
+        Log-Msg "info" "Truncando contexto. Conteo original: $($messages.Count). Manteniendo desde indice: $startIdx"
 
-        # Append the active chat window, skipping system and first user messages if they fell into this window
+        # Añade la ventana de chat activa, saltándose el sistema e instrucción inicial si ya se agregaron
         $isFirstMessageInActiveWindow = $true
         for ($i = $startIdx; $i -lt $messages.Count; $i++) {
             $m = $messages[$i]
             $isFirstUser = ($firstUserMsg -and $messages[$i] -eq $firstUserMsg)
             if ($i -gt 0 -and -not $isFirstUser) {
-                # If it's the first message of the active window, prepend the system notice to its content to avoid multi-system Jinja error
+                # Si es el primer mensaje de la ventana activa, le añade una advertencia de separación para no duplicar sistema
                 if ($isFirstMessageInActiveWindow) {
                     $isFirstMessageInActiveWindow = $false
-                    $separatorNotice = "[SYSTEM NOTICE: Intermediate messages (tool outputs and chat history) have been truncated. Below is the active continuation of the conversation leading to your current task. Prioritize these latest active messages to execute the current instructions.]`n`n"
+                    $separatorNotice = "[SYSTEM NOTICE: El historial intermedio ha sido truncado. A continuacion se presenta la continuacion activa del chat para tu tarea actual.]`n`n"
                     
                     if ($m.content -is [string]) {
                         $clonedMsg = [PSCustomObject]@{
@@ -222,12 +220,12 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             }
         }
 
-        # Replace messages with the truncated list
+        # Reemplaza los mensajes del request por la lista truncada
         $messages = $truncatedMessages
-        Log-Msg "info" "Context successfully truncated to $($messages.Count) messages."
+        Log-Msg "info" "Contexto truncado exitosamente a $($messages.Count) mensajes."
     }
 
-    # Prepare request body
+    # Prepara el cuerpo de la petición HTTP
     $bodyObj = @{
         model = $MODEL_NAME
         messages = $messages
@@ -251,7 +249,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         $requestMsg.Method = [System.Net.Http.HttpMethod]::Post
         $requestMsg.RequestUri = New-Object System.Uri("$OLLAMA_URL/v1/chat/completions")
         $requestMsg.Content = $httpContent
-
+        
         $completionOption = [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead
         $sendTask = $httpClient.SendAsync($requestMsg, $completionOption)
         $sendTask.Wait()
@@ -259,7 +257,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         
         if (-not $httpResponse.IsSuccessStatusCode) {
             $errText = $httpResponse.Content.ReadAsStringAsync().Result
-            throw "llama-server responded with status $($httpResponse.StatusCode): $errText"
+            throw "llama-server respondio con estado $($httpResponse.StatusCode): $errText"
         }
 
         $stream = $httpResponse.Content.ReadAsStreamAsync().Result
@@ -281,7 +279,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
                     Send-WSMessage $wsClient @{ type = "chunk"; requestId = $reqId; delta = $delta } $cSource
                 }
             } catch {
-                # Ignore parsing issues for partial chunks
+                # Ignora fragmentos mal formados en los limites de buffer
             }
         }
         
@@ -290,18 +288,18 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             requestId = $reqId
             usage = @{ prompt_tokens = 0; completion_tokens = $tokensCount }
         } $cSource
-        Log-Msg "info" "Finished request $($reqId) (sent $($tokensCount) tokens)"
+        Log-Msg "info" "Peticion $($reqId) finalizada (enviados $($tokensCount) tokens)"
     } catch {
         $exceptionStr = $_.Exception.ToString()
-        Log-Msg "error" "Failed to process request $($reqId): $($exceptionStr)"
+        Log-Msg "error" "Error al procesar peticion $($reqId): $($exceptionStr)"
         Send-WSMessage $wsClient @{ type = "error"; requestId = $reqId; message = $exceptionStr } $cSource
     }
 }
 
-# Main connection loop
+# Bucle principal de conexion
 while ($true) {
     try {
-        Log-Msg "info" "Connecting to VPS WebSocket..."
+        Log-Msg "info" "Conectando al WebSocket del VPS..."
         $socket = New-Object System.Net.WebSockets.ClientWebSocket
         $socket.Options.SetRequestHeader("x-worker-token", $WS_AUTH_TOKEN)
         $socket.Options.SetRequestHeader("x-worker-id", $WORKER_ID)
@@ -312,9 +310,9 @@ while ($true) {
         $connectTask = $socket.ConnectAsync($targetUri, $cancelTokenSource.Token)
         $connectTask.Wait()
         
-        Log-Msg "info" "[OK] Connection established!"
+        Log-Msg "info" "[OK] ¡Conexión establecida con éxito!"
         
-        # Hello handshake
+        # Saludo inicial (handshake)
         Send-WSMessage $socket @{ type = "hello"; workerId = $WORKER_ID } $cancelTokenSource
         
         $memStream = New-Object System.IO.MemoryStream
@@ -335,7 +333,7 @@ while ($true) {
             } while (-not $recvResult.EndOfMessage)
             
             if ($recvResult.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) {
-                Log-Msg "warn" "Server sent close frame"
+                Log-Msg "warn" "El servidor envio trama de cierre (close frame)"
                 break
             }
             
@@ -351,14 +349,14 @@ while ($true) {
                 }
             } catch {
                 $preview = if ($msgText.Length -gt 120) { $msgText.Substring(0, 120) + "..." } else { $msgText }
-                Log-Msg "warn" "Failed to parse message: $preview"
+                Log-Msg "warn" "Error al parsear mensaje: $preview"
             }
         }
     } catch {
         $errDetails = $_.Exception.ToString()
-        Log-Msg "error" "WebSocket connection error: $($errDetails)"
+        Log-Msg "error" "Error en la conexion WebSocket: $($errDetails)"
     }
     
-    Log-Msg "info" "Reconnecting in 5 seconds..."
+    Log-Msg "info" "Reconectando en 5 segundos..."
     Start-Sleep -Seconds 5
 }
