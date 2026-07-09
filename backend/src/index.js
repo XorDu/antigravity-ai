@@ -198,8 +198,12 @@ wsServer.on("connection", (ws, req) => {
   const workerToken = req.headers["x-worker-token"] || "";
   const workerId   = req.headers["x-worker-id"]    || "unknown";
 
-  // Verificar token de autenticación del worker
-  if (!WS_AUTH_TOKEN || workerToken !== WS_AUTH_TOKEN) {
+  // Verificar token de autenticación del worker de forma segura contra timing attacks
+  const crypto = require("crypto");
+  const tokenHash = crypto.createHash("sha256").update(workerToken).digest();
+  const serverHash = crypto.createHash("sha256").update(WS_AUTH_TOKEN).digest();
+  
+  if (!WS_AUTH_TOKEN || !crypto.timingSafeEqual(tokenHash, serverHash)) {
     log("warn", `Worker rechazado desde ${clientIP} — token inválido`);
     ws.close(4001, "Unauthorized");
     return;

@@ -152,8 +152,11 @@ function recordUsage({ keyId, endpoint, tokensIn, tokensOut }) {
 
 /** Verifica si una key ha superado su límite mensual de tokens */
 function isOverMonthlyLimit(keyRow) {
-  if (keyRow.monthly_limit >= 9_000_000) return false; // Singularity = ilimitado
-  return keyRow.tokens_month >= keyRow.monthly_limit;
+  if (!keyRow) return true;
+  const limit = Number(keyRow.monthly_limit) || 0;
+  const used  = Number(keyRow.tokens_month) || 0;
+  if (limit >= 9_000_000) return false; // Singularity = ilimitado
+  return used >= limit;
 }
 
 /** Lista todas las keys (para admin) */

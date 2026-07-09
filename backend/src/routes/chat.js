@@ -48,9 +48,10 @@ router.post("/auth/login", (req, res) => {
   const SESSION_EXPIRES_IN = parseInt(process.env.SESSION_EXPIRES_IN) || 86400;
   const session = createWebSession(keyRow.id, SESSION_EXPIRES_IN);
 
-  // Enviar cookie httpOnly (más seguro) + respuesta JSON
+  // Enviar cookie httpOnly (más seguro) + respuesta JSON (añadiendo Secure en producción)
+  const secureCookie = process.env.NODE_ENV === "production" ? "; Secure" : "";
   res.setHeader("Set-Cookie",
-    `ag_session=${session.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_EXPIRES_IN}`
+    `ag_session=${session.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_EXPIRES_IN}${secureCookie}`
   );
 
   res.json({

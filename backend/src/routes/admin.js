@@ -194,10 +194,18 @@ router.post("/crypto", (req, res) => {
   if (nowPaymentsSig && WEBHOOK_SECRET) {
     const sortedBody  = JSON.stringify(sortObjectDeep(req.body));
     const expected    = crypto.createHmac("sha512", WEBHOOK_SECRET).update(sortedBody).digest("hex");
-    verified = crypto.timingSafeEqual(Buffer.from(nowPaymentsSig), Buffer.from(expected));
+    
+    // Pre-hash con SHA-256 para asegurar igual longitud de buffer y evitar RangeError crashes
+    const sigHash      = crypto.createHash("sha256").update(nowPaymentsSig).digest();
+    const expectedHash = crypto.createHash("sha256").update(expected).digest();
+    verified = crypto.timingSafeEqual(sigHash, expectedHash);
   } else if (coingateSig && WEBHOOK_SECRET) {
     const expected = crypto.createHmac("sha256", WEBHOOK_SECRET).update(rawBody).digest("hex");
-    verified = crypto.timingSafeEqual(Buffer.from(coingateSig), Buffer.from(expected));
+    
+    // Pre-hash con SHA-256 para asegurar igual longitud de buffer y evitar RangeError crashes
+    const sigHash      = crypto.createHash("sha256").update(coingateSig).digest();
+    const expectedHash = crypto.createHash("sha256").update(expected).digest();
+    verified = crypto.timingSafeEqual(sigHash, expectedHash);
   } else if (!WEBHOOK_SECRET) {
     if (process.env.NODE_ENV === "development") {
       verified = true;

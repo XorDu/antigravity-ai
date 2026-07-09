@@ -169,6 +169,8 @@ function requireWebSession(req, res, next) {
   next();
 }
 
+const crypto = require("crypto");
+
 // ── 3. Admin Key Middleware ───────────────────────────────
 function requireAdminKey(req, res, next) {
   const ADMIN_KEY  = process.env.ADMIN_KEY;
@@ -179,7 +181,15 @@ function requireAdminKey(req, res, next) {
   }
 
   const provided = authHeader.slice(7).trim();
-  if (!ADMIN_KEY || provided !== ADMIN_KEY) {
+  if (!ADMIN_KEY) {
+    return res.status(403).json({ error: "Admin key no configurada en el servidor" });
+  }
+
+  // Comparación segura en tiempo constante contra ataques de tiempo (usando hashes SHA-256)
+  const providedHash = crypto.createHash("sha256").update(provided).digest();
+  const adminHash    = crypto.createHash("sha256").update(ADMIN_KEY).digest();
+  
+  if (!crypto.timingSafeEqual(providedHash, adminHash)) {
     return res.status(403).json({ error: "Admin key inválida" });
   }
 
