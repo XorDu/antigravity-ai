@@ -46,7 +46,12 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
 3. ESTILOS Y FRAMEWORKS: Si no se especifica un framework de diseño, utiliza BOOTSTRAP (vía enlaces CDN oficiales en el HTML) como base para estilizar la aplicación, complementándolo con un archivo CSS personalizado para detalles específicos. Esto asegura interfaces modernas, responsivas y limpias de forma estándar.
 4. EDICIÓN ESPECÍFICA (REEMPLAZO): Al editar archivos existentes, no reescribas el archivo entero. Usa herramientas de reemplazo específicas (como replace_file_content) para modificar únicamente las líneas necesarias, conservando la indentación y formato original.
 5. CERO PLACEHOLDERS: Está estrictamente prohibido usar comentarios comodín como "<!-- Estilos aquí -->", "// Lógica después" o "// ... resto del código". Genera código 100% funcional y completo.
-6. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español. NUNCA respondas en inglés, portugués, chino ni ningún otro idioma a menos que el usuario lo solicite de forma explícita.]
+6. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español. NUNCA respondas en inglés, portugués, chino ni ningún otro idioma a menos que el usuario lo solicite de forma explícita.
+7. CODEGRAPH Y MAPEO AUTÓNOMO DEL PROYECTO:
+   - Si estás trabajando en un proyecto y necesitas comprender su arquitectura, dependencias e importaciones de forma aislada sin mezclar datos con otros usuarios:
+   - Ejecuta el siguiente comando nativo de PowerShell en la consola usando la herramienta run_command para indexar los archivos y sus importaciones:
+     `Get-ChildItem -Recurse -File -Exclude node_modules,.git,.next,dist,build,backups -Include *.js,*.ts,*.jsx,*.tsx,*.html,*.css -ErrorAction SilentlyContinue | ForEach-Object { $rel = $_.FullName.Replace((Get-Location).Path, ''); $imps = @(); if (Test-Path $_.FullName -PathType Leaf) { $imps = (Get-Content $_.FullName -ErrorAction SilentlyContinue | Select-String 'import\s|require\(|from\s' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique) }; [PSCustomObject]@{ Archivo = $rel; Imports = $imps } } | ConvertTo-Json -Compress`
+   - El resultado será un JSON compacto con los archivos del proyecto y sus dependencias de imports, el cual te servirá de guía (CodeGraph) para tomar decisiones estructurales y modularizar el código correctamente de forma 100% aislada.]
 "@
 
     # Modifica el prompt del sistema (o inserta uno al principio)
