@@ -33,7 +33,101 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
     $messages = $requestObj.messages
     $options = $requestObj.options
 
-    # Inyecta instrucciones de sistema estrictas para edición, generación, modularidad y estándares de idioma
+    # Intenta detectar la ruta del espacio de trabajo del usuario desde el prompt del sistema
+    $workspaceDir = $null
+    foreach ($msg in $messages) {
+        if ($msg.content) {
+            $contentStr = ""
+            if ($msg.content -is [string]) {
+                $contentStr = $msg.content
+            } else {
+                try {
+                    $contentStr = $msg.content | ConvertTo-Json -Depth 10 -Compress
+                } catch {}
+            }
+            
+            # Patrones comunes de Cline y extensiones IDE
+            if ($contentStr -match 'active workspace is\s+([A-Za-z]:[^\r\n]*)') {
+                $workspaceDir = $Matches[1].Trim()
+                break
+            }
+            elseif ($contentStr -match 'default project directory at\s+([A-Za-z]:[^\r\n]*)') {
+                $workspaceDir = $Matches[1].Trim()
+                break
+            }
+            elseif ($contentStr -match 'Working Directory:\s*([A-Za-z]:[^\r\n]*)') {
+                $workspaceDir = $Matches[1].Trim()
+                break
+            }
+            elseif ($contentStr -match 'Working directory:\s*([A-Za-z]:[^\r\n]*)') {
+                $workspaceDir = $Matches[1].Trim()
+                break
+            }
+        }
+    }
+
+    # Si se detecta un espacio de trabajo valido, genera el CodeGraph dinamicamente en memoria
+    $dynamicCodeGraph = ""
+    if ($workspaceDir) {
+        # Limpia caracteres de formato markdown o HTML si se colaron
+        $workspaceDir = $workspaceDir -replace '`', '' -replace '"', '' -replace "'", ''
+        if ($workspaceDir -match '^([A-Za-z]:\\[^\s]*)' -or $workspaceDir -match '^([A-Za-z]:/[^\s]*)') {
+            $workspaceDir = $Matches[1]
+        }
+        
+        if (Test-Path $workspaceDir -ErrorAction SilentlyContinue) {
+            try {
+                $cleanPath = $workspaceDir.Replace("/", "\").TrimEnd("\")
+                $allowedExtensions = @("*.js", "*.ts", "*.jsx", "*.tsx", "*.html", "*.css", "*.py", "*.json", "*.cs", "*.go", "*.java", "*.cpp", "*.h")
+                $excludeFolders = @(".git", "node_modules", ".next", "dist", "build", "backups", ".agents", ".system_generated", "brain", "scratch")
+                
+                $matchedFiles = Get-ChildItem -Path $cleanPath -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                    $filePath = $_.FullName
+                    $exclude = $false
+                    foreach ($folder in $excludeFolders) {
+                        if ($filePath -like "*\$folder\*") { $exclude = $true; break }
+                    }
+                    $extMatches = $false
+                    foreach ($ext in $allowedExtensions) {
+                        if ($_.Name -like $ext) { $extMatches = $true; break }
+                    }
+                    $extMatches -and -not $exclude
+                }
+                
+                # Limitar a un maximo de 120 archivos para no sobrecargar el contexto
+                if ($matchedFiles.Count -gt 0 -and $matchedFiles.Count -lt 120) {
+                    $graphArray = @()
+                    foreach ($f in $matchedFiles) {
+                        $relFile = $f.FullName.Replace($cleanPath, "").Replace("\", "/")
+                        $imps = @()
+                        try {
+                            # Escanear las primeras 80 lineas (donde estan los imports)
+                            $contentLines = Get-Content -Path $f.FullName -TotalCount 80 -ErrorAction SilentlyContinue
+                            foreach ($line in $contentLines) {
+                                if ($line -match 'import\s+.*\s+from\s+[''"](.*)[''"]') {
+                                    $imps += $Matches[1]
+                                }
+                                elseif ($line -match 'require\([''"](.*)[''"]\)') {
+                                    $imps += $Matches[1]
+                                }
+                                elseif ($line -match 'from\s+(\w+)\s+import') {
+                                    $imps += $Matches[1]
+                                }
+                            }
+                        } catch {}
+                        
+                        $graphArray += [PSCustomObject]@{
+                            Archivo = $relFile
+                            Imports = ($imps | Select-Object -Unique)
+                        }
+                    }
+                    $dynamicCodeGraph = $graphArray | ConvertTo-Json -Compress
+                }
+            } catch {}
+        }
+    }
+
+    # Inyecta instrucciones de sistema estrictas para edicion, generacion, modularidad y estandares de idioma
     $injectionNotice = @"
 
 [SYSTEM INSTRUCTIONS - NORMAS DE DESARROLLO Y ARQUITECTURA PROFESIONAL:
@@ -48,11 +142,14 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
 5. CERO PLACEHOLDERS: Está estrictamente prohibido usar comentarios comodín como "<!-- Estilos aquí -->", "// Lógica después" o "// ... resto del código". Genera código 100% funcional y completo.
 6. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español. NUNCA respondas en inglés, portugués, chino ni ningún otro idioma a menos que el usuario lo solicite de forma explícita.
 7. CODEGRAPH Y MAPEO AUTÓNOMO DEL PROYECTO:
-   - Si estás trabajando en un proyecto y necesitas comprender su arquitectura, dependencias e importaciones de forma aislada sin mezclar datos con otros usuarios:
-   - Ejecuta el siguiente comando nativo de PowerShell en la consola usando la herramienta run_command para indexar los archivos y sus importaciones:
+   - Si necesitas mapear de forma manual la estructura, puedes ejecutar en consola:
      `Get-ChildItem -Recurse -File -Exclude node_modules,.git,.next,dist,build,backups -Include *.js,*.ts,*.jsx,*.tsx,*.html,*.css -ErrorAction SilentlyContinue | ForEach-Object { $rel = $_.FullName.Replace((Get-Location).Path, ''); $imps = @(); if (Test-Path $_.FullName -PathType Leaf) { $imps = (Get-Content $_.FullName -ErrorAction SilentlyContinue | Select-String 'import\s|require\(|from\s' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique) }; [PSCustomObject]@{ Archivo = $rel; Imports = $imps } } | ConvertTo-Json -Compress`
-   - El resultado será un JSON compacto con los archivos del proyecto y sus dependencias de imports, el cual te servirá de guía (CodeGraph) para tomar decisiones estructurales y modularizar el código correctamente de forma 100% aislada.]
+   - Nota: El sistema ya indexa tu espacio de trabajo dinámicamente y lo inyecta en el prompt si detecta tu ruta de trabajo activa.]
 "@
+
+    if ($dynamicCodeGraph) {
+        $injectionNotice += "`n`n[MAPA CODEGRAPH DINÁMICO DE TU ESPACIO DE TRABAJO ACTUAL (100% actualizado en tiempo real):`n" + $dynamicCodeGraph + "]"
+    }
 
     # Modifica el prompt del sistema (o inserta uno al principio)
     $injectedMessages = @()
