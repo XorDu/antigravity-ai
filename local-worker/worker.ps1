@@ -1,5 +1,5 @@
-# worker.ps1 — WebSocket Worker Asincrono en PowerShell de Antigravity AI
-# Procesa multiples peticiones en paralelo con cache de CodeGraph, watchdog de contexto y slot affinity.
+# worker.ps1 — WebSocket Advanced Worker Asincrono en PowerShell de Antigravity AI
+# Procesa multiples peticiones en paralelo con cache de CodeGraph, FileSystemWatcher resiliente, watchdog de tokens y cola de red BlockingCollection.
 
 $VPS_WS_URL    = "ws://192.255.201.7:3001/worker"
 $WS_AUTH_TOKEN = "04f0f4aef4a5b7c9f671f7894be38d51d072a5b9dae5c988d7987de5c3747a73"
@@ -7,19 +7,19 @@ $OLLAMA_URL    = "http://127.0.0.1:8100"
 $MODEL_NAME    = "Qwen3.6-35B-A3B-Q4_K_M"
 $WORKER_ID     = "local-gpu-worker-ps01"
 
-Write-Host "=== Antigravity Advanced Asynchronous PowerShell Worker ==="
+Write-Host "=== Antigravity Enterprise Asynchronous PowerShell Worker ==="
 Write-Host "llama-server URL:  $OLLAMA_URL"
 Write-Host "VPS WS URL:        $VPS_WS_URL"
 Write-Host "Model Name:        $MODEL_NAME"
 Write-Host "Worker ID:         $WORKER_ID"
-Write-Host "=========================================================="
+Write-Host "============================================================"
 
 Add-Type -AssemblyName System.Net.Http
 
-# Semáforo para serializar los envíos WebSocket (ya que ClientWebSocket no soporta envíos concurrentes)
-$sendSemaphore = New-Object System.Threading.SemaphoreSlim(1, 1)
+# Cola de red en memoria (BlockingCollection) para evitar cuellos de botella y micro-stuttering (Punto 4)
+$global:SendQueue = New-Object 'System.Collections.Concurrent.BlockingCollection[object]'
 
-# Diccionario concurrente thread-safe para almacenar las cachés de los workspaces y evitar CPU Choke
+# Diccionario concurrente thread-safe para almacenar las cachés de los workspaces y evitar CPU Choke (Punto 3)
 $global:WorkspaceCaches = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]'
 
 # Crear el RunspacePool para ejecutar peticiones de forma asíncrona
@@ -35,7 +35,6 @@ function Log-Msg($level, $message) {
 # ── FUNCIONES DE GESTIÓN DE CACHÉ DE CODEGRAPH CON FILEWATCHER ─────────────────────
 
 function Update-CachedFile-Local($workspacePath, $filePath) {
-    # Filtrar directorios excluidos comunes para no saturar memoria
     $excludeFolders = @("\.git\", "\node_modules\", "\.next\", "\dist\", "\build\", "\backups\", "\.agents\", "\.system_generated\", "\brain\", "\scratch\")
     foreach ($folder in $excludeFolders) {
         if ($filePath.ToLower().Contains($folder.ToLower())) { return }
@@ -53,21 +52,14 @@ function Update-CachedFile-Local($workspacePath, $filePath) {
             $contentLines = Get-Content -Path $filePath -ErrorAction SilentlyContinue
             if ($contentLines) {
                 foreach ($line in $contentLines) {
-                    if ($line -match 'import\s+.*\s+from\s+[''"](.*)[''"]') {
-                        $imps += $Matches[1]
-                    }
-                    elseif ($line -match 'require\([''"](.*)[''"]\)') {
-                        $imps += $Matches[1]
-                    }
-                    elseif ($line -match 'from\s+(\w+)\s+import') {
-                        $imps += $Matches[1]
-                    }
+                    if ($line -match 'import\s+.*\s+from\s+[''"](.*)[''"]') { $imps += $Matches[1] }
+                    elseif ($line -match 'require\([''"](.*)[''"]\)') { $imps += $Matches[1] }
+                    elseif ($line -match 'from\s+(\w+)\s+import') { $imps += $Matches[1] }
                 }
             }
         } catch {}
         
         $uniqueImps = $imps | Select-Object -Unique
-        # Actualización de forma thread-safe en el diccionario
         $cache.Files[$relFile] = $uniqueImps
     }
 }
@@ -104,46 +96,52 @@ function Scan-Workspace-Local($workspacePath) {
         }
     }
     $elapsed = ((Get-Date) - $timestamp_start).TotalMilliseconds
-    Log-Msg "info" "Escaneo inicial finalizado en $elapsed ms. Indexados $count archivos para: $workspacePath"
+    Log-Msg "info" "Escaneo de cache finalizado en $elapsed ms. Total indexados: $count archivos ($workspacePath)"
 }
 
-# Exportar las funciones para que estén disponibles en el scope global del script
+# Exportar las funciones para el RunspacePool y handlers del FileSystemWatcher
 $global:UpdateCachedFile = Get-Item function:Update-CachedFile-Local
 $global:RemoveCachedFile = Get-Item function:Remove-CachedFile-Local
+$global:ScanWorkspace = Get-Item function:Scan-Workspace-Local
 
-# Definición de la lógica del worker asíncrono que se ejecutará en cada Runspace del pool
+# Hilo Consumidor de Cola de Envío WebSocket (Producer-Consumer Loop - Punto 4)
+$sendThreadLoop = {
+    param($wsClient, $cSource)
+    try {
+        while (-not $global:SendQueue.IsCompleted) {
+            $msgObj = $global:SendQueue.Take() # Bloqueo seguro lock-free hasta que haya un elemento
+            
+            $jsonString = $msgObj | ConvertTo-Json -Compress
+            $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
+            $arraySeg = [System.ArraySegment[byte]]::new($payloadBytes)
+            
+            if ($wsClient.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
+                $wsClient.SendAsync($arraySeg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cSource.Token).Wait()
+            }
+        }
+    } catch {
+        # Si ocurre un descarte durante el cierre o desconexión, salir limpiamente
+    }
+}
+
+# Lógica principal del worker para procesar peticiones
 $asyncWorkerScript = {
-    param($wsClient, $requestObj, $cSource, $semaphore)
+    param($requestObj)
 
     $reqId = $requestObj.requestId
     $messages = $requestObj.messages
     $options = $requestObj.options
 
-    # Parámetros estáticos de configuración del worker
     $OLLAMA_URL = "http://127.0.0.1:8100"
     $MODEL_NAME = "Qwen3.6-35B-A3B-Q4_K_M"
 
-    # Funciones de utilidad re-declaradas para el nuevo Runspace
     function Log-Msg-Local($level, $message) {
         $timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
         Write-Host "[$timestamp] [$($level.ToUpper())] [Task-$reqId] $message"
     }
 
-    function Send-WSMessage-Local($ws, $payloadObj, $cs, $sem) {
-        $jsonString = $payloadObj | ConvertTo-Json -Compress
-        $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
-        $arraySeg = [System.ArraySegment[byte]]::new($payloadBytes)
-        
-        $sem.Wait()
-        try {
-            $ws.SendAsync($arraySeg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cs.Token).Wait()
-        } finally {
-            $sem.Release()
-        }
-    }
-
     try {
-        # 1. Estimar tokens del prompt con una métrica ajustada para código e indentación (Punto 2)
+        # 1. Estimar tokens reales con factor optimizado para código (Punto 3 - VRAM Optimization)
         $estimatedTokens = 0
         foreach ($msg in $messages) {
             if ($msg.content) {
@@ -156,17 +154,15 @@ $asyncWorkerScript = {
                     } catch {}
                 }
                 
-                # En código, la relación de caracteres por token es aprox 2.7 debido a indentación y llaves.
-                # En texto plano es de aprox 4.0.
+                # Divisor optimizado para código de Qwen: 3.2 caracteres por token (Punto 3)
                 $isCode = $contentStr.Contains("{") -or $contentStr.Contains("}") -or $contentStr.Contains("import ") -or $contentStr.Contains("const ")
-                $divisor = if ($isCode) { 2.7 } else { 4.0 }
+                $divisor = if ($isCode) { 3.2 } else { 4.0 }
                 $estimatedTokens += [Math]::Ceiling($contentStr.Length / $divisor)
             }
         }
 
-        # 2. Watchdog de límite de tokens (Punto 1 y 2): Si excede 200K, salvaguardamos y devolvemos error explícito
-        if ($estimatedTokens -gt 200000) {
-            # Crear respaldo dinámico del historial para no perder la información del programador
+        # Límite máximo de watchdog subido a 230K (Punto 3 - Aprovechar el 23% de VRAM fantasma)
+        if ($estimatedTokens -gt 230000) {
             try {
                 $backupDir = "C:\Users\Splinter\.gemini\antigravity\scratch\ws-worker\backups"
                 if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Path $backupDir | Out-Null }
@@ -178,19 +174,19 @@ $asyncWorkerScript = {
                 Log-Msg-Local "warn" "No se pudo guardar backup de contexto: $_"
             }
 
-            # Devolver error estructurado nativo (OpenAI format compatible) al cliente
-            $errorMsg = "Límite de tokens excedido. El contexto estimado de la conversación ($estimatedTokens tokens) ha superado el límite seguro de 200,000 tokens. Por favor, reinicia el chat de Cline o limpia el historial de conversación para empezar de nuevo con el contexto libre."
+            # Enviar mensaje de error de límite al canal de salida
+            $errorMsg = "Límite de tokens excedido. El contexto de la conversación ($estimatedTokens tokens) ha superado el límite seguro de inferencia de 230,000 tokens. Por favor, reinicia el chat de Cline o limpia el historial de conversación para empezar de nuevo con el contexto libre."
             Log-Msg-Local "warn" "Rechazada peticion por exceso de contexto: $estimatedTokens tokens."
             
-            Send-WSMessage-Local $wsClient @{
+            $global:SendQueue.Add(@{
                 type = "error"
                 requestId = $reqId
                 message = $errorMsg
-            } $cSource $semaphore
+            })
             return
         }
 
-        # 3. Detectar y sanear la ruta del espacio de trabajo del usuario
+        # 2. Saneamiento del Workspace (Protección Path Traversal)
         $workspaceDir = $null
         foreach ($msg in $messages) {
             if ($msg.content) {
@@ -222,7 +218,7 @@ $asyncWorkerScript = {
             }
         }
 
-        # SANEAMIENTO Y PROTECCIÓN CONTRA PATH TRAVERSAL (SEGURIDAD CRÍTICA)
+        # Saneamiento riguroso de Path Traversal
         $isWorkspaceValid = $false
         if ($workspaceDir) {
             $workspaceDir = $workspaceDir -replace '`', '' -replace '"', '' -replace "'", ''
@@ -233,7 +229,6 @@ $asyncWorkerScript = {
             if (Test-Path $workspaceDir -PathType Container -ErrorAction SilentlyContinue) {
                 $cleanWorkspacePath = [System.IO.Path]::GetFullPath($workspaceDir).Replace("/", "\").TrimEnd("\")
                 
-                # Whitelist: La ruta debe estar bajo C:\Users\ y NO debe contener directorios del sistema o llaves privadas
                 $forbiddenPaths = @("\.ssh", "\AppData", "\Windows", "\System32", "\.aws", "\.git", "\.gemini", "\ssh-keys", "\etc", "\Program Files")
                 $isForbidden = $false
                 foreach ($p in $forbiddenPaths) {
@@ -255,7 +250,7 @@ $asyncWorkerScript = {
             }
         }
 
-        # 4. Cargar configuración específica del proyecto (antigravity.config.json) si existe
+        # 3. Cargar stack de configuración de proyecto si existe
         $projectStack = "No especificado. Sigue las tecnologías ya presentes en el proyecto."
         if ($isWorkspaceValid) {
             $configPath = Join-Path $workspaceDir "antigravity.config.json"
@@ -269,13 +264,12 @@ $asyncWorkerScript = {
             }
         }
 
-        # 5. Obtener CodeGraph desde Caché con FileSystemWatcher (Punto 3 - CPU Choke Mitigation)
+        # 4. Obtener CodeGraph desde la Caché con FileSystemWatcher resiliente (Punto 1 y 3)
         $dynamicCodeGraph = ""
         if ($isWorkspaceValid) {
-            # Verificar si existe caché de archivos para este workspace
             $cache = $global:WorkspaceCaches[$workspaceDir]
             if (-not $cache) {
-                # Inicializar caché thread-safe para el nuevo workspace
+                # Inicializar la caché
                 $newCache = @{
                     Files = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string, object]'
                     Watcher = $null
@@ -283,52 +277,22 @@ $asyncWorkerScript = {
                 $global:WorkspaceCaches.TryAdd($workspaceDir, $newCache) | Out-Null
                 $cache = $global:WorkspaceCaches[$workspaceDir]
                 
-                # Escaneo inicial sincrónico
-                # Para invocar Scan-Workspace que está fuera de este runspace, podemos simplemente buscar
-                # y ejecutar el código del script block del scope principal!
-                Log-Msg-Local "info" "Ejecutando escaneo inicial para cache de CodeGraph..."
-                
-                $allowedExtensions = @(".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".py", ".json", ".cs", ".go", ".java", ".cpp", ".h")
-                $excludeFolders = @(".git", "node_modules", ".next", "dist", "build", "backups", ".agents", ".system_generated", "brain", "scratch")
-                
-                $files = Get-ChildItem -Path $workspaceDir -Recurse -File -ErrorAction SilentlyContinue
-                foreach ($f in $files) {
-                    $filePath = $f.FullName
-                    $ext = $f.Extension
-                    
-                    if ($allowedExtensions -contains $ext.ToLower()) {
-                        $exclude = $false
-                        foreach ($folder in $excludeFolders) {
-                            if ($filePath -like "*\$folder\*") { $exclude = $true; break }
-                        }
-                        if (-not $exclude) {
-                            $relFile = $filePath.Replace($workspaceDir, "").Replace("\", "/")
-                            $imps = @()
-                            try {
-                                $contentLines = Get-Content -Path $filePath -ErrorAction SilentlyContinue
-                                if ($contentLines) {
-                                    foreach ($line in $contentLines) {
-                                        if ($line -match 'import\s+.*\s+from\s+[''"](.*)[''"]') { $imps += $Matches[1] }
-                                        elseif ($line -match 'require\([''"](.*)[''"]\)') { $imps += $Matches[1] }
-                                        elseif ($line -match 'from\s+(\w+)\s+import') { $imps += $Matches[1] }
-                                    }
-                                }
-                            } catch {}
-                            $cache.Files[$relFile] = ($imps | Select-Object -Unique)
-                        }
-                    }
-                }
-                Log-Msg-Local "info" "Escaneo de cache CodeGraph completado. Archivos indexados: $($cache.Files.Count)"
+                # Ejecutar escaneo inicial completo
+                Log-Msg-Local "info" "Generando cache inicial de CodeGraph..."
+                $global:ScanWorkspace.Invoke($workspaceDir)
 
-                # Configurar FileSystemWatcher para mantener la caché actualizada al vuelo
+                # Inicializar FileSystemWatcher con protección contra desbordamiento (Punto 1)
                 try {
                     $watcher = New-Object System.IO.FileSystemWatcher
                     $watcher.Path = $workspaceDir
                     $watcher.Filter = "*.*"
                     $watcher.IncludeSubdirectories = $true
+                    
+                    # 64 KB de búfer de eventos (máximo recomendado para evitar desbordamiento) (Punto 1)
+                    $watcher.InternalBufferSize = 65536
                     $watcher.EnableRaisingEvents = $true
 
-                    # Handlers de eventos directos llamando a los delegados globales para cambios en caliente
+                    # Eventos del watcher
                     $onChanged = {
                         param($sender, $e)
                         $global:UpdateCachedFile.Invoke($workspaceDir, $e.FullPath)
@@ -342,20 +306,37 @@ $asyncWorkerScript = {
                         $global:RemoveCachedFile.Invoke($workspaceDir, $e.OldFullPath)
                         $global:UpdateCachedFile.Invoke($workspaceDir, $e.FullPath)
                     }
+                    
+                    # Manejador de error por desbordamiento de búfer (Punto 1)
+                    $onError = {
+                        param($sender, $e)
+                        Log-Msg "error" "¡FileSystemWatcher desbordado en $workspaceDir! Reconstruyendo cache..."
+                        $cache.Files.Clear()
+                        
+                        # Apagar y encender watcher
+                        $watcher.EnableRaisingEvents = $false
+                        $watcher.EnableRaisingEvents = $true
+                        
+                        # Lanzar escaneo asincrónico para restablecer la caché
+                        $null = [System.Threading.ThreadPool]::QueueUserWorkItem({
+                            $global:ScanWorkspace.Invoke($workspaceDir)
+                        })
+                    }
 
                     $watcher.add_Changed($onChanged)
                     $watcher.add_Created($onChanged)
                     $watcher.add_Deleted($onDeleted)
                     $watcher.add_Renamed($onRenamed)
+                    $watcher.add_Error($onError)
 
                     $cache.Watcher = $watcher
-                    Log-Msg-Local "info" "FileSystemWatcher activo para actualizaciones en caliente."
+                    Log-Msg-Local "info" "FileSystemWatcher activo (64KB Buffer, Error Handlers registrados)."
                 } catch {
-                    Log-Msg-Local "warn" "No se pudo levantar FileSystemWatcher: $_"
+                    Log-Msg-Local "warn" "No se pudo iniciar FileSystemWatcher: $_"
                 }
             }
 
-            # Serializar la caché de CodeGraph desde RAM (Latencia: 0.1ms en vez de CPU Choke)
+            # Obtener el mapa de imports de inmediato desde RAM en 0.1ms (Mitiga CPU Choke)
             if ($cache.Files.Count -gt 0) {
                 $graphArray = @()
                 foreach ($key in $cache.Files.Keys) {
@@ -368,7 +349,7 @@ $asyncWorkerScript = {
             }
         }
 
-        # 6. Inyectar las instrucciones del sistema correspondientes
+        # 5. Inyectar normas de sistema según el contexto del cliente
         $injectionNotice = ""
         if ($isWorkspaceValid) {
             $injectionNotice = @"
@@ -397,7 +378,7 @@ $asyncWorkerScript = {
 "@
         }
 
-        # Modificar el prompt del sistema
+        # Modificar prompt de sistema
         $injectedMessages = @()
         $hasSystem = $false
         if ($messages.Count -gt 0 -and $messages[0].role -eq "system") {
@@ -422,7 +403,7 @@ $asyncWorkerScript = {
         }
         $messages = $injectedMessages
 
-        # 7. Enviar la petición HTTP a llama-server
+        # 6. Realizar petición HTTP a llama-server con Slot Affinity (Punto 4)
         $bodyObj = @{
             model = $MODEL_NAME
             messages = $messages
@@ -434,10 +415,10 @@ $asyncWorkerScript = {
             $bodyObj["max_tokens"] = [int]$options.max_tokens
         }
 
-        # AFIINIDAD DE SLOT (Punto 4): Forzar la ejecución del prompt en el slot físico asignado por Express
+        # Mapear afinidad al slot físico de la GPU
         if ($options.slot_id -ne $null) {
             $bodyObj["slot_id"] = [int]$options.slot_id
-            Log-Msg-Local "info" "Peticion mapeada a llama-server slot_id: $($options.slot_id) (slot affinity activa)"
+            Log-Msg-Local "info" "Afinando petición a slot_id: $($options.slot_id)"
         }
         
         $bodyJson = $bodyObj | ConvertTo-Json -Depth 10 -Compress
@@ -476,20 +457,21 @@ $asyncWorkerScript = {
                 $delta = $parsed.choices[0].delta.content
                 if ($delta) {
                     $tokensCount++
-                    Send-WSMessage-Local $wsClient @{ type = "chunk"; requestId = $reqId; delta = $delta } $cSource $semaphore
+                    # Agregar el fragmento instantáneamente a la cola sin bloquear (Punto 4)
+                    $global:SendQueue.Add(@{ type = "chunk"; requestId = $reqId; delta = $delta })
                 }
             } catch {}
         }
         
-        # Enviar done al cliente
-        Send-WSMessage-Local $wsClient @{
+        # Agregar evento de finalización a la cola
+        $global:SendQueue.Add(@{
             type = "done"
             requestId = $reqId
             usage = @{ prompt_tokens = $estimatedTokens; completion_tokens = $tokensCount }
-        } $cSource $semaphore
-        Log-Msg-Local "info" "Peticion finalizada (enviados $($tokensCount) tokens)"
+        })
+        Log-Msg-Local "info" "Inferencia completada. Tokens generados: $tokensCount"
 
-        # Liberar recursos
+        # Liberar recursos HTTP
         if ($streamReader) { $streamReader.Dispose() }
         if ($stream) { $stream.Dispose() }
         if ($httpResponse) { $httpResponse.Dispose() }
@@ -501,7 +483,7 @@ $asyncWorkerScript = {
         $exceptionStr = $_.Exception.ToString()
         Log-Msg-Local "error" "Error al procesar peticion: $($exceptionStr)"
         try {
-            Send-WSMessage-Local $wsClient @{ type = "error"; requestId = $reqId; message = $exceptionStr } $cSource $semaphore
+            $global:SendQueue.Add(@{ type = "error"; requestId = $reqId; message = $exceptionStr })
         } catch {}
     } finally {
         [System.GC]::Collect()
@@ -528,18 +510,27 @@ while ($true) {
         
         Log-Msg "info" "[OK] ¡Conexión establecida con éxito!"
         
-        # Saludo inicial
+        # Saludo inicial directo
         $payloadObj = @{ type = "hello"; workerId = $WORKER_ID }
         $jsonString = $payloadObj | ConvertTo-Json -Compress
         $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
         $arraySeg = [System.ArraySegment[byte]]::new($payloadBytes)
         $socket.SendAsync($arraySeg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cancelTokenSource.Token).Wait()
         
+        # Reiniciar la cola de envíos al establecer conexión
+        $global:SendQueue = New-Object 'System.Collections.Concurrent.BlockingCollection[object]'
+        
+        # Lanzar el hilo consumidor dedicado para envíos por el WebSocket (Punto 4)
+        $sendThread = [System.Threading.Thread]::new([System.Threading.ParameterizedThreadStart]$sendThreadLoop)
+        # Pasar los parámetros necesarios al hilo consumidor
+        $sendThread.Start(@($socket, $cancelTokenSource))
+        Log-Msg "info" "Hilo dedicado de envios WebSocket inicializado (BlockingCollection activa)."
+
         $memStream = New-Object System.IO.MemoryStream
         $msgBuffer = New-Object Byte[] 32768
         
         while ($socket.State -eq [System.Net.WebSockets.WebSocketState]::Open) {
-            # 1. Limpiar tareas asíncronas finalizadas para evitar fugas de memoria
+            # Limpiar tareas asíncronas finalizadas para evitar fugas de memoria
             for ($i = $activeTasks.Count - 1; $i -ge 0; $i--) {
                 $task = $activeTasks[$i]
                 if ($task.Result.IsCompleted) {
@@ -576,16 +567,13 @@ while ($true) {
             try {
                 $incoming = $msgText | ConvertFrom-Json
                 if ($incoming.type -eq "request") {
-                    Log-Msg "info" "Recibida peticion $($incoming.requestId). Lanzando en hilo asincrono..."
+                    Log-Msg "info" "Recibida peticion $($incoming.requestId). Lanzando en RunspacePool..."
                     
-                    # Lanzar la ejecución asíncrona usando el RunspacePool
+                    # Lanzar ejecución en el pool sin bloquear WebSocket
                     $ps = [PowerShell]::Create()
                     $ps.RunspacePool = $runspacePool
                     $ps.AddScript($asyncWorkerScript) | Out-Null
-                    $ps.AddArgument($socket) | Out-Null
                     $ps.AddArgument($incoming) | Out-Null
-                    $ps.AddArgument($cancelTokenSource) | Out-Null
-                    $ps.AddArgument($sendSemaphore) | Out-Null
                     
                     $asyncResult = $ps.BeginInvoke()
                     
@@ -595,23 +583,18 @@ while ($true) {
                         RequestId  = $incoming.requestId
                     })
                 } elseif ($incoming.type -eq "ping") {
-                    # Los pings se responden síncronamente para evitar desalineación del keep-alive
-                    $payloadObj = @{ type = "pong" }
-                    $jsonString = $payloadObj | ConvertTo-Json -Compress
-                    $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
-                    $arraySeg = [System.ArraySegment[byte]]::new($payloadBytes)
-                    $sendSemaphore.Wait()
-                    try {
-                        $socket.SendAsync($arraySeg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cancelTokenSource.Token).Wait()
-                    } finally {
-                        $sendSemaphore.Release()
-                    }
+                    # Pings de red encolados instantáneamente en la BlockingCollection
+                    $global:SendQueue.Add(@{ type = "pong" })
                 }
             } catch {
                 $preview = if ($msgText.Length -gt 120) { $msgText.Substring(0, 120) + "..." } else { $msgText }
                 Log-Msg "warn" "Error al procesar trama: $preview"
             }
         }
+        
+        # Cerrar el hilo de envío dedicadamente
+        $global:SendQueue.CompleteAdding()
+        if ($sendThread.IsAlive) { $sendThread.Join(2000) }
     } catch {
         Log-Msg "error" "Error en la conexion WebSocket: $($_.Exception.ToString())"
     }

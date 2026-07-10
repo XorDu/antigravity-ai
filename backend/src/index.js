@@ -37,6 +37,11 @@ class WorkerProxy {
   constructor() {
     this._ws        = null;   // WebSocket activo del worker
     this._pending   = new Map(); // requestId → { onChunk, onDone, onError, timer }
+    
+    // Caché LRU de asignación de slots (Punto 2)
+    this._slotOwners = new Map(); // slotId (0..3) -> slotKey (null o string)
+    this._keyToSlot  = new Map(); // slotKey -> slotId
+    this._lruList    = [0, 1, 2, 3]; // Slots ordenados por recencia de uso (índice 0 = Least Recently Used)
   }
 
   /** Conecta un WebSocket de worker recién autenticado */
@@ -68,19 +73,50 @@ class WorkerProxy {
         return reject(new Error("Worker no conectado"));
       }
 
-      // Asignación de slot_id dinámico persistente por usuario (slot affinity)
+      // Asignación de slot_id dinámico persistente con política LRU (Slot Affinity - Punto 2)
       if (payload.options && payload.options.slot_key) {
-        if (!this._userSlots) {
-          this._userSlots = new Map();
-          this._lastSlotId = -1;
-        }
         const sk = payload.options.slot_key;
-        if (!this._userSlots.has(sk)) {
-          this._lastSlotId = (this._lastSlotId + 1) % 4; // Round Robin (0 a 3)
-          this._userSlots.set(sk, this._lastSlotId);
+        let slotId;
+
+        if (this._keyToSlot.has(sk)) {
+          // El usuario ya tiene asignado un slot. Lo recuperamos.
+          slotId = this._keyToSlot.get(sk);
+          // Actualizamos la recencia: mover slotId al final de lruList (más recientemente usado)
+          this._lruList = this._lruList.filter(id => id !== slotId);
+          this._lruList.push(slotId);
+        } else {
+          // Si hay algún slot libre (no asignado a ninguna llave), lo tomamos
+          let freeSlotId = -1;
+          for (let i = 0; i < 4; i++) {
+            if (!this._slotOwners.get(i)) {
+              freeSlotId = i;
+              break;
+            }
+          }
+
+          if (freeSlotId !== -1) {
+            slotId = freeSlotId;
+          } else {
+            // Todos los slots están ocupados. Desalojamos el Least Recently Used (índice 0 de lruList)
+            slotId = this._lruList[0];
+            const victimKey = this._slotOwners.get(slotId);
+            if (victimKey) {
+              this._keyToSlot.delete(victimKey);
+              log("info", `LRU Eviction: Desalojando slot_id ${slotId} perteneciente a ${victimKey}`);
+            }
+          }
+
+          // Registrar la nueva asignación
+          this._slotOwners.set(slotId, sk);
+          this._keyToSlot.set(sk, slotId);
+          
+          // Mover al final de lruList
+          this._lruList = this._lruList.filter(id => id !== slotId);
+          this._lruList.push(slotId);
         }
-        payload.options.slot_id = this._userSlots.get(sk);
-        log("info", `Afinidad de slot: Asignado slot_id ${payload.options.slot_id} para ${sk}`);
+
+        payload.options.slot_id = slotId;
+        log("info", `Afinidad LRU: Asignado slot_id ${slotId} para ${sk}. LRU State: [${this._lruList.join(", ")}]`);
       }
 
       const requestId = uuidv4();
