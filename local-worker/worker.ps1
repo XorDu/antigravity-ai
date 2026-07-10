@@ -26,14 +26,12 @@ function Send-WSMessage($wsClient, $payloadObj, $cSource) {
     $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
     $arraySeg = [System.ArraySegment[byte]]::new($payloadBytes)
     $wsClient.SendAsync($arraySeg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cSource.Token).Wait()
-}
-
-function Handle-Request($wsClient, $requestObj, $cSource) {
+}function Handle-Request($wsClient, $requestObj, $cSource) {
     $reqId = $requestObj.requestId
     $messages = $requestObj.messages
     $options = $requestObj.options
 
-    # Intenta detectar la ruta del espacio de trabajo del usuario desde el prompt del sistema
+    # 1. Detectar y sanear la ruta del espacio de trabajo del usuario desde el prompt del sistema
     $workspaceDir = $null
     foreach ($msg in $messages) {
         if ($msg.content) {
@@ -66,76 +64,120 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         }
     }
 
-    # Si se detecta un espacio de trabajo valido, genera el CodeGraph dinamicamente en memoria
-    $dynamicCodeGraph = ""
+    # SANEAMIENTO Y PROTECCIÓN CONTRA PATH TRAVERSAL (SEGURIDAD CRÍTICA)
+    $isWorkspaceValid = $false
     if ($workspaceDir) {
-        # Limpia caracteres de formato markdown o HTML si se colaron
         $workspaceDir = $workspaceDir -replace '`', '' -replace '"', '' -replace "'", ''
         if ($workspaceDir -match '^([A-Za-z]:\\[^\s]*)' -or $workspaceDir -match '^([A-Za-z]:/[^\s]*)') {
             $workspaceDir = $Matches[1]
         }
         
-        if (Test-Path $workspaceDir -ErrorAction SilentlyContinue) {
-            try {
-                $cleanPath = $workspaceDir.Replace("/", "\").TrimEnd("\")
-                $allowedExtensions = @("*.js", "*.ts", "*.jsx", "*.tsx", "*.html", "*.css", "*.py", "*.json", "*.cs", "*.go", "*.java", "*.cpp", "*.h")
-                $excludeFolders = @(".git", "node_modules", ".next", "dist", "build", "backups", ".agents", ".system_generated", "brain", "scratch")
-                
-                $matchedFiles = Get-ChildItem -Path $cleanPath -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
-                    $filePath = $_.FullName
-                    $exclude = $false
-                    foreach ($folder in $excludeFolders) {
-                        if ($filePath -like "*\$folder\*") { $exclude = $true; break }
-                    }
-                    $extMatches = $false
-                    foreach ($ext in $allowedExtensions) {
-                        if ($_.Name -like $ext) { $extMatches = $true; break }
-                    }
-                    $extMatches -and -not $exclude
+        # Validar existencia de directorio
+        if (Test-Path $workspaceDir -PathType Container -ErrorAction SilentlyContinue) {
+            $cleanWorkspacePath = [System.IO.Path]::GetFullPath($workspaceDir).Replace("/", "\").TrimEnd("\")
+            
+            # Whitelist: La ruta debe estar bajo C:\Users\ y NO debe contener directorios del sistema o llaves privadas
+            $forbiddenPaths = @("\.ssh", "\AppData", "\Windows", "\System32", "\.aws", "\.git", "\.gemini", "\ssh-keys", "\etc", "\Program Files")
+            $isForbidden = $false
+            foreach ($p in $forbiddenPaths) {
+                if ($cleanWorkspacePath.ToLower().Contains($p.ToLower())) {
+                    $isForbidden = $true
+                    break
                 }
-                
-                # Limitar a un maximo de 120 archivos para no sobrecargar el contexto
-                if ($matchedFiles.Count -gt 0 -and $matchedFiles.Count -lt 120) {
-                    $graphArray = @()
-                    foreach ($f in $matchedFiles) {
-                        $relFile = $f.FullName.Replace($cleanPath, "").Replace("\", "/")
-                        $imps = @()
-                        try {
-                            # Escanear las primeras 80 lineas (donde estan los imports)
-                            $contentLines = Get-Content -Path $f.FullName -TotalCount 80 -ErrorAction SilentlyContinue
-                            foreach ($line in $contentLines) {
-                                if ($line -match 'import\s+.*\s+from\s+[''"](.*)[''"]') {
-                                    $imps += $Matches[1]
-                                }
-                                elseif ($line -match 'require\([''"](.*)[''"]\)') {
-                                    $imps += $Matches[1]
-                                }
-                                elseif ($line -match 'from\s+(\w+)\s+import') {
-                                    $imps += $Matches[1]
-                                }
-                            }
-                        } catch {}
-                        
-                        $graphArray += [PSCustomObject]@{
-                            Archivo = $relFile
-                            Imports = ($imps | Select-Object -Unique)
-                        }
-                    }
-                    $dynamicCodeGraph = $graphArray | ConvertTo-Json -Compress
-                }
-            } catch {}
+            }
+            
+            # Debe residir dentro de C:\Users\ (directorio de usuario permitido)
+            if (-not $isForbidden -and $cleanWorkspacePath.StartsWith("C:\Users\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                $workspaceDir = $cleanWorkspacePath
+                $isWorkspaceValid = $true
+            } else {
+                Log-Msg "warn" "Acceso a workspace denegado por seguridad (Path Traversal block): $cleanWorkspacePath"
+                $workspaceDir = $null
+            }
+        } else {
+            $workspaceDir = $null
         }
-    }    # Inyecta instrucciones de sistema estrictas segun el contexto (Agente vs WebChat)
+    }
+
+    # 2. Cargar configuracion especifica del proyecto (antigravity.config.json) si existe
+    $projectStack = "No especificado. Sigue las tecnologías ya presentes en el proyecto."
+    if ($isWorkspaceValid) {
+        $configPath = Join-Path $workspaceDir "antigravity.config.json"
+        if (Test-Path $configPath -ErrorAction SilentlyContinue) {
+            try {
+                $configContent = Get-Content -Path $configPath -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+                if ($configContent.stack) {
+                    $projectStack = $configContent.stack
+                }
+            } catch {
+                # Ignorar errores de sintaxis del config json
+            }
+        }
+    }
+
+    # 3. Si el workspace es valido, genera el CodeGraph dinamicamente (sin puntos ciegos de 80 lineas)
+    $dynamicCodeGraph = ""
+    if ($isWorkspaceValid) {
+        try {
+            $allowedExtensions = @("*.js", "*.ts", "*.jsx", "*.tsx", "*.html", "*.css", "*.py", "*.json", "*.cs", "*.go", "*.java", "*.cpp", "*.h")
+            $excludeFolders = @(".git", "node_modules", ".next", "dist", "build", "backups", ".agents", ".system_generated", "brain", "scratch")
+            
+            $matchedFiles = Get-ChildItem -Path $workspaceDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                $filePath = $_.FullName
+                $exclude = $false
+                foreach ($folder in $excludeFolders) {
+                    if ($filePath -like "*\$folder\*") { $exclude = $true; break }
+                }
+                $extMatches = $false
+                foreach ($ext in $allowedExtensions) {
+                    if ($_.Name -like $ext) { $extMatches = $true; break }
+                }
+                $extMatches -and -not $exclude
+            }
+            
+            # Limitar a un maximo de 120 archivos para no sobrecargar el contexto
+            if ($matchedFiles.Count -gt 0 -and $matchedFiles.Count -lt 120) {
+                $graphArray = @()
+                foreach ($f in $matchedFiles) {
+                    $relFile = $f.FullName.Replace($workspaceDir, "").Replace("\", "/")
+                    $imps = @()
+                    try {
+                        # Escanear el archivo completo de forma ultra-rapida buscando imports sin limites de linea
+                        $contentLines = Get-Content -Path $f.FullName -ErrorAction SilentlyContinue
+                        foreach ($line in $contentLines) {
+                            if ($line -match 'import\s+.*\s+from\s+[''"](.*)[''"]') {
+                                $imps += $Matches[1]
+                            }
+                            elseif ($line -match 'require\([''"](.*)[''"]\)') {
+                                $imps += $Matches[1]
+                            }
+                            elseif ($line -match 'from\s+(\w+)\s+import') {
+                                $imps += $Matches[1]
+                            }
+                        }
+                    } catch {}
+                    
+                    $graphArray += [PSCustomObject]@{
+                        Archivo = $relFile
+                        Imports = ($imps | Select-Object -Unique)
+                    }
+                }
+                $dynamicCodeGraph = $graphArray | ConvertTo-Json -Compress
+            }
+        } catch {}
+    }
+
+    # Inyecta instrucciones de sistema estrictas segun el contexto (Agente vs WebChat)
     $injectionNotice = ""
     
-    if ($workspaceDir) {
-        # --- MODO AGENTE / PROGRAMACIÓN ---
+    if ($isWorkspaceValid) {
+        # --- MODO AGENTE / PROGRAMACIÓN (Usa la pila de tecnologías configurada) ---
         $injectionNotice = @"
 
 [SYSTEM INSTRUCTIONS - NORMAS DE DESARROLLO Y ARQUITECTURA PROFESIONAL (MODO AGENTE ACTIVADO):
-1. REGLA DE ARQUITECTURA (Solo para Aplicaciones Web Frontend): Si el usuario solicita explícitamente crear un sitio web, interfaz gráfica o maquetación, sigue las buenas prácticas de desarrollo. NUNCA mezcles todo en un solo archivo a menos que sea un script simple. Separa los estilos en `.css` y la lógica en `.js` en carpetas correspondientes.
-2. REGLA DE COMPONENTES COMPLETOS: Cuando crees o modifiques un proyecto, debes escribir completamente todos los archivos. Prohibido usar comentarios comodín como "// ... resto del código ...".
-3. REGLA DE FRAMEWORKS (Solo para Aplicaciones Web Frontend sin framework especificado): Utiliza Bootstrap (vía CDN oficial en el HTML) como base para la interfaz. Si la pregunta es sobre otros lenguajes (Node backend, Python, C#, etc.), NO generes HTML ni Bootstrap.
+1. STACK TECNOLÓGICO DEL PROYECTO ACTUAL: $projectStack
+2. REGLA DE ARQUITECTURA (Solo para Frontend): Si vas a crear interfaces o maquetación web, sigue las buenas prácticas. NUNCA mezclas todo en un solo archivo. Separa los estilos en `.css` y la lógica en `.js` en carpetas correspondientes. Si la pila del proyecto es Tailwind CSS o Material UI, NO uses Bootstrap; adáptate al Stack configurado.
+3. REGLA DE COMPONENTES COMPLETOS: Cuando crees o modifiques un proyecto, debes escribir completamente todos los archivos. Prohibido usar comentarios comodín como "// ... resto del código ...".
 4. EDICIÓN ESPECÍFICA (REEMPLAZO): Al editar archivos existentes, no reescribas el archivo entero. Usa herramientas de reemplazo específicas para modificar únicamente las líneas necesarias.
 5. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español.
 6. CODEGRAPH Y MAPEO AUTÓNOMO DEL PROYECTO:
@@ -154,6 +196,7 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
 3. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español.]
 "@
     }
+ 
 
     # Modifica el prompt del sistema (o inserta uno al principio)
     $injectedMessages = @()
@@ -389,6 +432,14 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
             }
         }
         
+        # Liberar recursos de forma explicita
+        if ($streamReader) { $streamReader.Dispose() }
+        if ($stream) { $stream.Dispose() }
+        if ($httpResponse) { $httpResponse.Dispose() }
+        if ($requestMsg) { $requestMsg.Dispose() }
+        if ($httpContent) { $httpContent.Dispose() }
+        if ($httpClient) { $httpClient.Dispose() }
+
         Send-WSMessage $wsClient @{
             type = "done"
             requestId = $reqId
@@ -399,6 +450,10 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
         $exceptionStr = $_.Exception.ToString()
         Log-Msg "error" "Error al procesar peticion $($reqId): $($exceptionStr)"
         Send-WSMessage $wsClient @{ type = "error"; requestId = $reqId; message = $exceptionStr } $cSource
+    } finally {
+        # Recoleccion de basura forzada para evitar fugas de memoria en PowerShell
+        [System.GC]::Collect()
+        [System.GC]::WaitForPendingFinalizers()
     }
 }
 
