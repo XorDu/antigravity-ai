@@ -105,11 +105,8 @@ $global:RemoveCachedFile = Get-Item function:Remove-CachedFile-Local
 $global:ScanWorkspace = Get-Item function:Scan-Workspace-Local
 
 # Hilo Consumidor de Cola de Envío WebSocket (Producer-Consumer Loop - Punto 4)
-# Desempaqueta los parámetros pasados en el HashTable para evitar el bug de ParameterizedThreadStart
 $sendThreadLoop = {
-    param($stateObj)
-    $wsClient = $stateObj.Socket
-    $cSource  = $stateObj.CSource
+    param($wsClient, $cSource)
     try {
         while (-not $global:SendQueue.IsCompleted) {
             $msgObj = $global:SendQueue.Take() # Bloqueo seguro lock-free hasta que haya un elemento
@@ -513,21 +510,22 @@ while ($true) {
         
         Log-Msg "info" "[OK] ¡Conexión establecida con éxito!"
         
-        # Saludo inicial directo
-        $payloadObj = @{ type = "hello"; workerId = $WORKER_ID }
-        $jsonString = $payloadObj | ConvertTo-Json -Compress
-        $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
-        $arraySeg = [System.ArraySegment[byte]]::new($payloadBytes)
-        $socket.SendAsync($arraySeg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cancelTokenSource.Token).Wait()
-        
         # Reiniciar la cola de envíos al establecer conexión
         $global:SendQueue = New-Object 'System.Collections.Concurrent.BlockingCollection[object]'
         
-        # Lanzar el hilo consumidor dedicado para envíos por el WebSocket (Punto 4)
-        $sendThread = [System.Threading.Thread]::new([System.Threading.ParameterizedThreadStart]$sendThreadLoop)
-        # Pasar los parámetros necesarios encapsulados en un HashTable
-        $sendThread.Start(@{ Socket = $socket; CSource = $cancelTokenSource })
-        Log-Msg "info" "Hilo dedicado de envios WebSocket inicializado (BlockingCollection activa)."
+        # Lanzar el hilo consumidor dedicado para envíos por el WebSocket en el RunspacePool (Punto 4)
+        $sendPS = [PowerShell]::Create()
+        $sendPS.RunspacePool = $runspacePool
+        $sendPS.AddScript($sendThreadLoop) | Out-Null
+        $sendPS.AddArgument($socket) | Out-Null
+        $sendPS.AddArgument($cancelTokenSource) | Out-Null
+        
+        $sendAsyncResult = $sendPS.BeginInvoke()
+        Log-Msg "info" "Hilo dedicado de envios WebSocket inicializado en el RunspacePool (BlockingCollection activa)."
+
+        # Saludo inicial directo
+        $payloadObj = @{ type = "hello"; workerId = $WORKER_ID }
+        $global:SendQueue.Add($payloadObj)
 
         $memStream = New-Object System.IO.MemoryStream
         $msgBuffer = New-Object Byte[] 32768
@@ -597,7 +595,12 @@ while ($true) {
         
         # Cerrar el hilo de envío dedicadamente
         $global:SendQueue.CompleteAdding()
-        if ($sendThread.IsAlive) { $sendThread.Join(2000) }
+        if ($sendAsyncResult) {
+            try {
+                $sendPS.EndInvoke($sendAsyncResult)
+            } catch {}
+        }
+        $sendPS.Dispose()
     } catch {
         Log-Msg "error" "Error en la conexion WebSocket: $($_.Exception.ToString())"
     }
