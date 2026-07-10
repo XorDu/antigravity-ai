@@ -105,8 +105,11 @@ $global:RemoveCachedFile = Get-Item function:Remove-CachedFile-Local
 $global:ScanWorkspace = Get-Item function:Scan-Workspace-Local
 
 # Hilo Consumidor de Cola de Envío WebSocket (Producer-Consumer Loop - Punto 4)
+# Desempaqueta los parámetros pasados en el HashTable para evitar el bug de ParameterizedThreadStart
 $sendThreadLoop = {
-    param($wsClient, $cSource)
+    param($stateObj)
+    $wsClient = $stateObj.Socket
+    $cSource  = $stateObj.CSource
     try {
         while (-not $global:SendQueue.IsCompleted) {
             $msgObj = $global:SendQueue.Take() # Bloqueo seguro lock-free hasta que haya un elemento
@@ -522,8 +525,8 @@ while ($true) {
         
         # Lanzar el hilo consumidor dedicado para envíos por el WebSocket (Punto 4)
         $sendThread = [System.Threading.Thread]::new([System.Threading.ParameterizedThreadStart]$sendThreadLoop)
-        # Pasar los parámetros necesarios al hilo consumidor
-        $sendThread.Start(@($socket, $cancelTokenSource))
+        # Pasar los parámetros necesarios encapsulados en un HashTable
+        $sendThread.Start(@{ Socket = $socket; CSource = $cancelTokenSource })
         Log-Msg "info" "Hilo dedicado de envios WebSocket inicializado (BlockingCollection activa)."
 
         $memStream = New-Object System.IO.MemoryStream
