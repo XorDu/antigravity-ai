@@ -125,30 +125,34 @@ function Handle-Request($wsClient, $requestObj, $cSource) {
                 }
             } catch {}
         }
-    }
+    }    # Inyecta instrucciones de sistema estrictas segun el contexto (Agente vs WebChat)
+    $injectionNotice = ""
+    
+    if ($workspaceDir) {
+        # --- MODO AGENTE / PROGRAMACIÓN ---
+        $injectionNotice = @"
 
-    # Inyecta instrucciones de sistema estrictas para edicion, generacion, modularidad y estandares de idioma
-    $injectionNotice = @"
-
-[SYSTEM INSTRUCTIONS - NORMAS DE DESARROLLO Y ARQUITECTURA PROFESIONAL:
-1. ARQUITECTURA Y SEPARACIÓN DE ARCHIVOS: Sigue siempre las buenas prácticas de desarrollo. NUNCA mezcles todo en un solo archivo a menos que sea un script simple de una página. Divide el proyecto limpiamente por carpetas:
-   - Los estilos CSS deben ir en archivos `.css` independientes (ej. en una carpeta `css/` o `styles/`).
-   - La lógica JavaScript debe ir en archivos `.js` independientes (ej. en una carpeta `js/` o `scripts/`).
-   - Organiza la estructura del proyecto en carpetas lógicas (ej. `routes/`, `middleware/`, `components/`) según el tipo de aplicación (Node/Express, React, HTML estático, etc.).
-   - Vincula correctamente los archivos en el HTML principal (ej. usando `<link rel="stylesheet" href="css/style.css">` y `<script src="js/app.js" defer></script>`).
-2. COMPLETITUD DEL ECOSISTEMA: Cuando crees o modifiques un proyecto, debes CREAR Y ESCRIBIR ABSOLUTAMENTE TODOS los archivos vinculados (HTML, CSS, JS, rutas, middlewares). NUNCA dejes archivos de estilos o lógica vacíos, creados a medias o con comentarios indicando al usuario que los escriba.
-3. ESTILOS Y FRAMEWORKS: Si no se especifica un framework de diseño, utiliza BOOTSTRAP (vía enlaces CDN oficiales en el HTML) como base para estilizar la aplicación, complementándolo con un archivo CSS personalizado para detalles específicos. Esto asegura interfaces modernas, responsivas y limpias de forma estándar.
-4. EDICIÓN ESPECÍFICA (REEMPLAZO): Al editar archivos existentes, no reescribas el archivo entero. Usa herramientas de reemplazo específicas (como replace_file_content) para modificar únicamente las líneas necesarias, conservando la indentación y formato original.
-5. CERO PLACEHOLDERS: Está estrictamente prohibido usar comentarios comodín como "<!-- Estilos aquí -->", "// Lógica después" o "// ... resto del código". Genera código 100% funcional y completo.
-6. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español. NUNCA respondas en inglés, portugués, chino ni ningún otro idioma a menos que el usuario lo solicite de forma explícita.
-7. CODEGRAPH Y MAPEO AUTÓNOMO DEL PROYECTO:
-   - Si necesitas mapear de forma manual la estructura, puedes ejecutar en consola:
-     `Get-ChildItem -Recurse -File -Exclude node_modules,.git,.next,dist,build,backups -Include *.js,*.ts,*.jsx,*.tsx,*.html,*.css -ErrorAction SilentlyContinue | ForEach-Object { $rel = $_.FullName.Replace((Get-Location).Path, ''); $imps = @(); if (Test-Path $_.FullName -PathType Leaf) { $imps = (Get-Content $_.FullName -ErrorAction SilentlyContinue | Select-String 'import\s|require\(|from\s' | ForEach-Object { $_.Line.Trim() } | Select-Object -Unique) }; [PSCustomObject]@{ Archivo = $rel; Imports = $imps } } | ConvertTo-Json -Compress`
-   - Nota: El sistema ya indexa tu espacio de trabajo dinámicamente y lo inyecta en el prompt si detecta tu ruta de trabajo activa.]
+[SYSTEM INSTRUCTIONS - NORMAS DE DESARROLLO Y ARQUITECTURA PROFESIONAL (MODO AGENTE ACTIVADO):
+1. REGLA DE ARQUITECTURA (Solo para Aplicaciones Web Frontend): Si el usuario solicita explícitamente crear un sitio web, interfaz gráfica o maquetación, sigue las buenas prácticas de desarrollo. NUNCA mezcles todo en un solo archivo a menos que sea un script simple. Separa los estilos en `.css` y la lógica en `.js` en carpetas correspondientes.
+2. REGLA DE COMPONENTES COMPLETOS: Cuando crees o modifiques un proyecto, debes escribir completamente todos los archivos. Prohibido usar comentarios comodín como "// ... resto del código ...".
+3. REGLA DE FRAMEWORKS (Solo para Aplicaciones Web Frontend sin framework especificado): Utiliza Bootstrap (vía CDN oficial en el HTML) como base para la interfaz. Si la pregunta es sobre otros lenguajes (Node backend, Python, C#, etc.), NO generes HTML ni Bootstrap.
+4. EDICIÓN ESPECÍFICA (REEMPLAZO): Al editar archivos existentes, no reescribas el archivo entero. Usa herramientas de reemplazo específicas para modificar únicamente las líneas necesarias.
+5. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español.
+6. CODEGRAPH Y MAPEO AUTÓNOMO DEL PROYECTO:
+   - Nota: El sistema ya indexa tu espacio de trabajo dinámicamente y lo inyecta al final de esta instrucción.]
 "@
+        if ($dynamicCodeGraph) {
+            $injectionNotice += "`n`n[MAPA CODEGRAPH DINÁMICO DE TU ESPACIO DE TRABAJO ACTUAL (100% actualizado en tiempo real):`n" + $dynamicCodeGraph + "]"
+        }
+    } else {
+        # --- MODO WEBCHAT / CONVERSACIONAL ---
+        $injectionNotice = @"
 
-    if ($dynamicCodeGraph) {
-        $injectionNotice += "`n`n[MAPA CODEGRAPH DINÁMICO DE TU ESPACIO DE TRABAJO ACTUAL (100% actualizado en tiempo real):`n" + $dynamicCodeGraph + "]"
+[SYSTEM INSTRUCTIONS - ASISTENTE CONVERSACIONAL (MODO CHAT ACTIVADO):
+1. RESPUESTA DIRECTA: El usuario está chateando contigo en una interfaz de chat web. Responde de forma directa, textual, clara y concisa a su pregunta.
+2. NO GENERES ARCHIVOS NI WEBS INNECESARIAS: A menos que el usuario te pida explícitamente programar un sitio web o código, responde con explicaciones de texto, consejos o respuestas directas. NO asumas que debes estructurar carpetas ni crear interfaces Bootstrap para saludos o consultas generales.
+3. IDIOMA DE RESPUESTA: Responde única y exclusivamente en el mismo idioma en el que te escribe el usuario. Si el usuario te escribe en español, responde 100% en español y mantén todos los comentarios de tu código generado en español.]
+"@
     }
 
     # Modifica el prompt del sistema (o inserta uno al principio)
