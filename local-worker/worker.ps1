@@ -106,10 +106,10 @@ $global:ScanWorkspace = Get-Item function:Scan-Workspace-Local
 
 # Hilo Consumidor de Cola de Envío WebSocket (Producer-Consumer Loop - Punto 4)
 $sendThreadLoop = {
-    param($wsClient, $cSource)
+    param($wsClient, $cSource, $sendQueue)
     try {
-        while (-not $global:SendQueue.IsCompleted) {
-            $msgObj = $global:SendQueue.Take() # Bloqueo seguro lock-free hasta que haya un elemento
+        while (-not $sendQueue.IsCompleted) {
+            $msgObj = $sendQueue.Take() # Bloqueo seguro lock-free hasta que haya un elemento
             
             $jsonString = $msgObj | ConvertTo-Json -Compress
             $payloadBytes = [System.Text.Encoding]::UTF8.GetBytes($jsonString)
@@ -126,7 +126,7 @@ $sendThreadLoop = {
 
 # Lógica principal del worker para procesar peticiones
 $asyncWorkerScript = {
-    param($requestObj)
+    param($requestObj, $sendQueue)
 
     $reqId = $requestObj.requestId
     $messages = $requestObj.messages
@@ -178,7 +178,7 @@ $asyncWorkerScript = {
             $errorMsg = "Límite de tokens excedido. El contexto de la conversación ($estimatedTokens tokens) ha superado el límite seguro de inferencia de 230,000 tokens. Por favor, reinicia el chat de Cline o limpia el historial de conversación para empezar de nuevo con el contexto libre."
             Log-Msg-Local "warn" "Rechazada peticion por exceso de contexto: $estimatedTokens tokens."
             
-            $global:SendQueue.Add(@{
+            $sendQueue.Add(@{
                 type = "error"
                 requestId = $reqId
                 message = $errorMsg
@@ -458,13 +458,13 @@ $asyncWorkerScript = {
                 if ($delta) {
                     $tokensCount++
                     # Agregar el fragmento instantáneamente a la cola sin bloquear (Punto 4)
-                    $global:SendQueue.Add(@{ type = "chunk"; requestId = $reqId; delta = $delta })
+                    $sendQueue.Add(@{ type = "chunk"; requestId = $reqId; delta = $delta })
                 }
             } catch {}
         }
         
         # Agregar evento de finalización a la cola
-        $global:SendQueue.Add(@{
+        $sendQueue.Add(@{
             type = "done"
             requestId = $reqId
             usage = @{ prompt_tokens = $estimatedTokens; completion_tokens = $tokensCount }
@@ -483,7 +483,7 @@ $asyncWorkerScript = {
         $exceptionStr = $_.Exception.ToString()
         Log-Msg-Local "error" "Error al procesar peticion: $($exceptionStr)"
         try {
-            $global:SendQueue.Add(@{ type = "error"; requestId = $reqId; message = $exceptionStr })
+            $sendQueue.Add(@{ type = "error"; requestId = $reqId; message = $exceptionStr })
         } catch {}
     } finally {
         [System.GC]::Collect()
@@ -519,6 +519,7 @@ while ($true) {
         $sendPS.AddScript($sendThreadLoop) | Out-Null
         $sendPS.AddArgument($socket) | Out-Null
         $sendPS.AddArgument($cancelTokenSource) | Out-Null
+        $sendPS.AddArgument($global:SendQueue) | Out-Null
         
         $sendAsyncResult = $sendPS.BeginInvoke()
         Log-Msg "info" "Hilo dedicado de envios WebSocket inicializado en el RunspacePool (BlockingCollection activa)."
@@ -570,11 +571,12 @@ while ($true) {
                 if ($incoming.type -eq "request") {
                     Log-Msg "info" "Recibida peticion $($incoming.requestId). Lanzando en RunspacePool..."
                     
-                    # Lanzar ejecución en el pool sin bloquear WebSocket
+                    # Lanzar ejecución en el pool sin bloquear WebSocket, pasando SendQueue como argumento
                     $ps = [PowerShell]::Create()
                     $ps.RunspacePool = $runspacePool
                     $ps.AddScript($asyncWorkerScript) | Out-Null
                     $ps.AddArgument($incoming) | Out-Null
+                    $ps.AddArgument($global:SendQueue) | Out-Null
                     
                     $asyncResult = $ps.BeginInvoke()
                     
