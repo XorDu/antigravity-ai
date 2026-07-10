@@ -70,7 +70,7 @@ router.post("/chat/completions", requireApiKey, async (req, res) => {
 
     try {
       await workerProxy.request(
-        { messages, stream: true, options: { model, max_tokens, temperature, top_p } },
+        { messages, stream: true, options: { model, max_tokens, temperature, top_p, slot_key: `key-${keyId}` } },
         // onChunk
         (delta) => {
           tokensOut++;
@@ -122,7 +122,7 @@ router.post("/chat/completions", requireApiKey, async (req, res) => {
 
     try {
       await workerProxy.request(
-        { messages, stream: true, options: { model, max_tokens, temperature, top_p } },
+        { messages, stream: true, options: { model, max_tokens, temperature, top_p, slot_key: `key-${keyId}` } },
         (delta) => { fullText += delta; tokensOut++; },
         (usage) => {
           tokensIn  = usage?.prompt_tokens     || Math.ceil(messages.reduce((a, m) => a + (m.content?.length || 0) / 4, 0));

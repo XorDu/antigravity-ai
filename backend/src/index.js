@@ -68,6 +68,21 @@ class WorkerProxy {
         return reject(new Error("Worker no conectado"));
       }
 
+      // Asignación de slot_id dinámico persistente por usuario (slot affinity)
+      if (payload.options && payload.options.slot_key) {
+        if (!this._userSlots) {
+          this._userSlots = new Map();
+          this._lastSlotId = -1;
+        }
+        const sk = payload.options.slot_key;
+        if (!this._userSlots.has(sk)) {
+          this._lastSlotId = (this._lastSlotId + 1) % 4; // Round Robin (0 a 3)
+          this._userSlots.set(sk, this._lastSlotId);
+        }
+        payload.options.slot_id = this._userSlots.get(sk);
+        log("info", `Afinidad de slot: Asignado slot_id ${payload.options.slot_id} para ${sk}`);
+      }
+
       const requestId = uuidv4();
       let settled = false;
 

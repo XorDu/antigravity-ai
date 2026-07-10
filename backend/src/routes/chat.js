@@ -101,7 +101,7 @@ router.post("/ai/chat", requireWebSession, async (req, res) => {
 
   try {
     await workerProxy.request(
-      { messages, stream: true, options },
+      { messages, stream: true, options: { ...options, slot_key: `key-${keyId}` } },
       // onChunk: token de texto
       (delta) => {
         tokensOut++;
