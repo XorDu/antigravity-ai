@@ -1,53 +1,63 @@
-# Antigravity AI - Full Stack Platform
+# Antigravity AI — Hybrid Full-Stack Inference Platform
 
-Plataforma integrada de procesamiento e inferencia de IA en tiempo real (Next.js Frontend, Express API Gateway, SQLite DB, Local GPU WebSocket Worker).
+Plataforma full-stack de inferencia de modelos de lenguaje en tiempo real que conecta un cliente web en **Next.js** y un **API Gateway en Express** con un **GPU Worker local** a través de un túnel WebSocket autenticado.
 
 ---
 
-## 💻 Arquitectura del Ecosistema
+## ¿Qué hace este sistema?
 
-El sistema está diseñado en una topología híbrida para permitir que las operaciones de inferencia pesadas (que requieren hardware dedicado de alto rendimiento) se ejecuten localmente en tus tarjetas gráficas, mientras que la interfaz pública y el control de accesos se sirven globalmente a través de la nube (VPS).
+Permite servir modelos LLM ejecutados en hardware GPU local (sin pagar costos por token en la nube) detrás de una interfaz web moderna, con gestión de API keys, sesiones web, límites de uso mensual y protección automática contra desbordamiento de contexto.
 
-```text
-  [ CLIENTES WEB / CLINE ]
-             │ (HTTP / SSE / WS)
-             ▼
-     [ VPS GATEWAY ]
-     ├── Web Server (Next.js - Puerto 8080)
-     ├── API Gateway (Express - Puerto 4000)
-     └── SQLite DB (Sesiones y Licencias)
-             │
-             │ (Túnel WebSocket Seguro - Puerto 3001)
-             ▼
-     [ LOCAL WORKER (PowerShell) ]
-             │ (Petición HTTP Local)
-             ▼
-     [ llama-server.exe (Puerto 8100) ]
-     └── Dual GPUs Nvidia RTX 5060 Ti (32 GB VRAM)
+---
+
+## Arquitectura
+
+```mermaid
+flowchart TD
+    Client["Cliente Web (Next.js + Three.js) / API Consumers"] -->|HTTP / SSE| Gateway["Express API Gateway (Puerto 4000)"]
+    Gateway --> DB["SQLite (API Keys, Sesiones, Cuotas y Logs)"]
+    Gateway <-->|WebSocket Autenticado (Puerto 3001)| Worker["Local GPU Worker (PowerShell)"]
+    Worker -->|HTTP Local| Llama["llama-server / Motor LLM Local (Puerto 8100)"]
 ```
 
 ---
 
-## 📂 Estructura del Proyecto
+## Estructura del Monorepo
 
-Este repositorio está organizado como un **Monorepo** que agrupa todos los componentes del sistema:
-
-* **[`backend/`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/backend)**: Servidor Express API Gateway que maneja la autenticación de usuarios, la base de datos de licencias SQLite y la cola de conexiones WebSocket.
-* **[`web/`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/web)**: Frontend en React / Next.js con interfaz de usuario futurista animada en Three.js, chat en tiempo real y panel de administración de licencias.
-* **[`local-worker/`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/local-worker)**: GPU Worker escrito en PowerShell (`worker.ps1`) para correr localmente en la máquina de inferencia, encargándose del túnel WebSocket, la estimación del tamaño de peticiones y el sistema guardián de desbordamiento de contexto (backups + truncamiento).
-* **[`docs/`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs)**: Documentación técnica detallada del proyecto:
-  * [`web.md`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs/web.md): Documentación del Frontend y optimización de renderizado 3D.
-  * [`ai.md`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs/ai.md): Aceleración local de GPUs, estimación de tokens y truncamiento de contexto.
-  * [`vps.md`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs/vps.md): Estructura de base de datos SQLite, servidores del VPS y servicios systemd/pm2.
-  * [`config.md`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs/config.md): Guía de puertos de red y variables de entorno del sistema.
-  * [`montaje.md`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs/montaje.md): Guía detallada paso a paso para montar todo el sistema desde cero.
+| Directorio | Descripción |
+| :--- | :--- |
+| [`backend/`](backend/) | API Gateway en Node.js / Express: autenticación de API keys, sesiones web en SQLite, control de cuotas mensuales/RPM y puente WebSocket hacia el worker. |
+| [`web/`](web/) | Aplicación frontend en Next.js (TypeScript + Tailwind CSS + Three.js) con chat en streaming y panel de administración de licencias. |
+| [`local-worker/`](local-worker/) | Worker local en PowerShell (`worker.ps1`, `codegraph.ps1`) encargado del túnel WebSocket, estimación de tokens, respaldo y truncamiento inteligente de contexto. |
+| [`docs/`](docs/) | Documentación técnica de arquitectura, configuración de entorno, optimización 3D y despliegue en VPS. |
 
 ---
 
-## 🚀 Guía de Inicio Rápido
+## Configuración y Ejecución Local
 
-Para poner en marcha el sistema:
-1. **Monta el Servidor VPS**: Sigue las instrucciones detalladas en [`docs/montaje.md`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/docs/montaje.md) para instalar y arrancar el backend API y el frontend de producción en Next.js.
-2. **Inicia el Motor de IA Local**: Ejecuta [`local-worker/run_ia.bat`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/local-worker/run_ia.bat) en la máquina equipada con las tarjetas gráficas para inicializar el servidor de inferencia.
-3. **Arranca el Worker**: Ejecuta [`local-worker/2-start-worker.bat`](file:///C:/Users/Splinter/.gemini/antigravity/scratch/antigravity-ai/local-worker/2-start-worker.bat) para abrir el túnel seguro con el VPS.
-4. **Accede a la Interfaz**: Entra a la web en el puerto `8080` de tu VPS para chatear o administrar tus licencias activas.
+> Seguridad: Nunca hardcodees IPs públicas ni tokens en el código fuente. Configura las credenciales mediante variables de entorno.
+
+### 1. Backend (API Gateway)
+```bash
+cd backend
+npm install
+# Configura PORT, WS_PORT y WS_AUTH_TOKEN en backend/.env
+npm start
+```
+
+### 2. Frontend (Next.js)
+```bash
+cd web
+npm install
+# Configura NEXT_PUBLIC_AI_BACKEND_URL y NEXT_PUBLIC_AI_BACKEND_WS en web/.env.local
+npm run dev
+```
+
+### 3. Local GPU Worker (Windows / PowerShell)
+```powershell
+$env:VPS_WS_URL = "ws://YOUR_VPS_HOST:3001/worker"
+$env:WS_AUTH_TOKEN = "YOUR_STRONG_SHARED_SECRET"
+.\local-worker\worker.ps1
+```
+
+Consulta la documentación detallada en [`docs/config.md`](docs/config.md), [`docs/vps.md`](docs/vps.md), [`docs/ai.md`](docs/ai.md) y [`docs/web.md`](docs/web.md).
