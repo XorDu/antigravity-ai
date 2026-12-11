@@ -1,8 +1,8 @@
 # worker.ps1 — WebSocket Advanced Worker Asincrono en PowerShell de Antigravity AI
 # Procesa multiples peticiones en paralelo con cache de CodeGraph, FileSystemWatcher resiliente, watchdog de tokens y cola de red BlockingCollection.
 
-$VPS_WS_URL    = "ws://192.255.201.7:3001/worker"
-$WS_AUTH_TOKEN = "04f0f4aef4a5b7c9f671f7894be38d51d072a5b9dae5c988d7987de5c3747a73"
+$VPS_WS_URL    = if ($env:VPS_WS_URL) { $env:VPS_WS_URL } else { "ws://YOUR_VPS_HOST:3001/worker" }
+$WS_AUTH_TOKEN = if ($env:WS_AUTH_TOKEN) { $env:WS_AUTH_TOKEN } else { "CHANGE_ME_STRONG_WORKER_TOKEN" }
 $OLLAMA_URL    = "http://127.0.0.1:8100" 
 $MODEL_NAME    = "Qwen3.6-35B-A3B-Q4_K_M"
 $WORKER_ID     = "local-gpu-worker-ps01"
