@@ -28,7 +28,7 @@ PORT=4000
 WS_WORKER_PORT=3001
 
 # Token de seguridad compartido para que el Worker de GPUs pueda conectarse
-WS_AUTH_TOKEN=04f0f4aef4a5b7c9f671f7894be38d51d072a5b9dae5c988d7987de5c3747a73
+WS_AUTH_TOKEN=CHANGE_ME_STRONG_WORKER_TOKEN
 
 # Clave de seguridad del Administrador para realizar consultas al panel (/admin)
 ADMIN_KEY=f43e6661b7b61533b3886b972e1be5e8ac5a0574aa2a79d064722e1a786d924f
@@ -44,18 +44,18 @@ DB_PATH=/var/www/ai-backend/data/antigravity.db
 Define las variables del lado del cliente que se inyectan durante el proceso de compilación (`build`) del frontend en el VPS:
 ```ini
 # URL pública de la API de Inferencia (puerto 4000 del VPS)
-NEXT_PUBLIC_AI_BACKEND_URL=http://192.255.201.7:4000
+NEXT_PUBLIC_AI_BACKEND_URL=http://YOUR_VPS_HOST:4000
 
 # URL pública de la conexión de WebSocket para monitorear el estado del worker
-NEXT_PUBLIC_AI_BACKEND_WS=ws://192.255.201.7:3001
+NEXT_PUBLIC_AI_BACKEND_WS=ws://YOUR_VPS_HOST:3001
 ```
 
 ---
 
 ## 3. Configuración Local del Worker (`worker.ps1`)
 El script del worker local en tu PC con GPUs contiene las variables estáticas en la cabecera del archivo:
-* `$VPS_WS_URL = "ws://192.255.201.7:3001/worker"`: Enlace directo al túnel del VPS.
-* `$WS_AUTH_TOKEN = "04f0f4..."`: Clave de enlace compartida con el VPS.
+* `$VPS_WS_URL = "ws://YOUR_VPS_HOST:3001/worker"`: Enlace directo al túnel del VPS.
+* `$WS_AUTH_TOKEN = "CHANGE_ME_STRONG_WORKER_TOKEN"`: Clave de enlace compartida con el VPS.
 * `$OLLAMA_URL = "http://127.0.0.1:8100"`: Dirección de llamada local de `llama-server`.
 * `$MODEL_NAME = "Qwen3.6-35B-A3B-Q4_K_M"`: Nombre del modelo para las cabeceras de respuesta.
 * `$WORKER_ID = "local-gpu-worker-ps01"`: Nombre único identificador del worker.
