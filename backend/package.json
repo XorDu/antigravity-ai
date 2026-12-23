@@ -6,7 +6,8 @@
   "scripts": {
     "start":   "node src/index.js",
     "dev":     "node --watch src/index.js",
-    "db:init": "node -e \"require('./src/db').initDb()\""
+    "db:init": "node -e \"require('./src/db').initDb()\"",
+    "test":    "node --test tests/*.test.js"
   },
   "dependencies": {
     "better-sqlite3":    "^9.6.0",

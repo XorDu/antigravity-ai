@@ -1,5 +1,7 @@
 # Antigravity AI — Hybrid Full-Stack Inference Platform
 
+[![CI](https://github.com/XorDu/antigravity-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/XorDu/antigravity-ai/actions/workflows/ci.yml)
+
 Plataforma full-stack de inferencia de modelos de lenguaje en tiempo real que conecta un cliente web en **Next.js** y un **API Gateway en Express** con un **GPU Worker local** a través de un túnel WebSocket autenticado.
 
 ---
