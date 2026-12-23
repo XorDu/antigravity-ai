@@ -39,7 +39,7 @@ setInterval(() => {
       rateLimitWindows.set(keyId, recent);
     }
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
 
 // Helper: extraer IP real del request
 function extractIP(req) {
@@ -196,4 +196,4 @@ function requireAdminKey(req, res, next) {
   next();
 }
 
-module.exports = { requireApiKey, requireWebSession, requireAdminKey };
+module.exports = { requireApiKey, requireWebSession, requireAdminKey, checkRateLimit, extractIP };
