@@ -196,4 +196,4 @@ function requireAdminKey(req, res, next) {
   next();
 }
 
-module.exports = { requireApiKey, requireWebSession, requireAdminKey };
+module.exports = { requireApiKey, requireWebSession, requireAdminKey, checkRateLimit, extractIP };
